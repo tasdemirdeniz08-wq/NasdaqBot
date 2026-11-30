@@ -1499,6 +1499,18 @@ def is_us_market_open():
         return True, "Bilinmiyor"
 
 
+def is_friday_entry_blocked():
+    """Cuma 14:30 NY (22:30 TR) sonrası hafta sonuna yeni pozisyon açmayı engeller (stop/TP takibi sürer)."""
+    try:
+        from zoneinfo import ZoneInfo
+        ny = datetime.now(ZoneInfo("America/New_York"))
+        if ny.weekday() == 4 and (ny.hour * 60 + ny.minute) >= 870:  # Cuma 14:30 ET+
+            return True
+    except Exception:
+        pass
+    return False
+
+
 def get_market_regime():
     """NASDAQ 100 (^NDX vs EMA50) ve VIX (^VIX) üzerinden piyasa rejimini belirler (15 dk önbellekli)."""
     now = time.time()
@@ -1887,9 +1899,12 @@ def _compute_setup_from_df(df, meta):
     risk = max(price - stop_loss, atr * 0.7)
     risk_pct = ((price - stop_loss) / price) * 100.0 if price > 0 else 3.0
 
-    tp1 = max(breakout, price + 1.4 * risk)
-    tp2 = max(tp1 + 0.9 * risk, price + 2.3 * risk)
-    tp3 = max(tp2 + 1.2 * risk, price + 3.5 * risk)
+    # Günlük al-sat için ulaşılabilir kâr hedefleri (TP1 ~%4.5-%6.5, TP2 ~%10-%12, TP3 ~%16+)
+    tp1 = min(max(breakout, price + 1.2 * risk), price * 1.065)
+    if tp1 <= price * 1.025:
+        tp1 = price * 1.045
+    tp2 = max(tp1 * 1.045, price + 2.1 * risk)
+    tp3 = max(tp2 * 1.055, price + 3.2 * risk)
     rr_ratio = (tp2 - price) / risk if risk > 0 else 2.0
 
     score = 0

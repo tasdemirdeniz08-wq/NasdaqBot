@@ -771,6 +771,7 @@ def main():
             notify=send_telegram,
             market_open=market_open,
             regime_scale=regime.get("scale", 1.0),
+            allow_new_entries=(not server.is_friday_entry_blocked()),
         )
         if res:
             dash = _pt.get_dashboard()
