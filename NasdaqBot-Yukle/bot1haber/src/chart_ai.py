@@ -92,6 +92,43 @@ def classify_news_with_ai(symbol, headlines):
     return None
 
 
+def generate_weekly_ai_autopsy(recent_closed, stats):
+    """Pazar 21:00 TR haftalık raporunda Groq AI ile 'Fon Yöneticisi Performans Otopsisi' üretir."""
+    api_key = os.getenv("GROQ_API_KEY", "").strip()
+    if not api_key or not recent_closed:
+        return ""
+    lines = []
+    for c in recent_closed[-20:]:
+        tags = ",".join(c.get("tags", [])) or "Genel"
+        lines.append(f"- {c['short']}: {c['pnl_usd']:+.2f}$ ({c['pnl_pct']:+.1f}%) | {c['reason']} | Rozet: {tags} | {c.get('hold_hours',0)}s")
+    prompt = (
+        "Sen disiplinli bir NASDAQ algoritmik fon yöneticisisin. Aşağıdaki haftalık kapanan sanal işlemleri "
+        "(komisyonlar dahil) analiz edip Türkçe, net ve 4 kısa maddeyle haftalık otopsi yaz (maks 80 kelime):\n"
+        f"Özet: {len(recent_closed)} işlem | Kazanma: %{stats.get('win_rate','-')} | Profit Factor: {stats.get('profit_factor','-')}\n"
+        + "\n".join(lines)
+        + "\nFormat:\n• En İyi Çalışan: ...\n• Zayıf Nokta: ...\n• Risk/Komisyon Notu: ...\n• Haftaya Öneri: ..."
+    )
+    try:
+        r = requests.post(
+            "https://api.groq.com/openai/v1/chat/completions",
+            headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+            json={
+                "model": os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile"),
+                "messages": [{"role": "user", "content": prompt}],
+                "temperature": 0.3,
+                "max_tokens": 240,
+            },
+            timeout=15,
+        )
+        if r.status_code == 200:
+            txt = r.json()["choices"][0]["message"]["content"].strip()
+            if txt:
+                return "\n\n🧠 *HAFTALIK GROQ AI FON YÖNETİCİSİ OTOPSİSİ:*\n" + txt
+    except Exception as e:
+        print(f"Weekly AI autopsy error: {e}")
+    return ""
+
+
 def _fallback_commentary(setup, regime_label):
     if not setup:
         return ""

@@ -333,6 +333,7 @@ def export_dashboard_json(setups, market_open, market_status, regime, paper_trad
                 "risk_level": s.get("risk_level", "medium"),
                 "rs_vs_ndx": s.get("rs_vs_ndx", 0), "rs_leader": bool(s.get("rs_leader")),
                 "orb_breakout": bool(s.get("orb_breakout")),
+                "early_rocket": bool(s.get("early_rocket")),
                 "oversold_bounce": bool(s.get("oversold_bounce")),
                 "squeeze_candidate": bool(s.get("squeeze_candidate")),
                 "short_float_pct": s.get("short_float_pct"),
@@ -423,6 +424,8 @@ def build_15min_bulletin(setups, market_open, market_status, regime, paper_summa
         c = s["currency"]
         vwap_s = f" | VWAP `{c}{s['vwap']}`" if s.get("vwap") else ""
         badges = []
+        if s.get("early_rocket"):
+            badges.append("🚀ERKEN-ROKET")
         if s.get("orb_breakout"):
             badges.append("🚀ORB")
         if s.get("oversold_bounce"):
@@ -766,12 +769,14 @@ def main():
     if os.getenv("PAPER_TRADING", "1") == "1" and setups:
         import paper_trader as _pt
         paper_trader_mod = _pt
+        ext_hrs = ("PRE-MARKET" in market_status) or ("AFTER-HOURS" in market_status)
         res = _pt.process_scan(
             setups,
             notify=send_telegram,
             market_open=market_open,
             regime_scale=regime.get("scale", 1.0),
             allow_new_entries=(not server.is_friday_entry_blocked()),
+            extended_hours=ext_hrs,
         )
         if res:
             dash = _pt.get_dashboard()
@@ -784,17 +789,17 @@ def main():
             }
             print(f"Sanal portföy net varlık: {res['equity']:.2f}$ | komisyon: -{paper_summary['commissions']:.2f}$ | olay: {res['events']}")
 
-    # 3) Sniper fırsat bildirimleri (>= 90/100) — Grafik + AI Analizi ile!
-    alerts = [s for s in setups if s["score"] >= MIN_SCORE and s.get("tradeable", True)]
+    # 3) Sniper fırsat bildirimleri (>= 90/100) + Erken Roket Alarmları (RVOL 4x+, +%8..+%40) — Grafik + AI Analizi ile!
+    alerts = [s for s in setups if (s["score"] >= MIN_SCORE and s.get("tradeable", True)) or s.get("early_rocket")]
     sent = 0
     for s in alerts[:3]:
-        window = DEDUP_SECONDS.get(s["category"], DEFAULT_DEDUP)
+        window = 12 * 3600 if s.get("early_rocket") else DEDUP_SECONDS.get(s["category"], DEFAULT_DEDUP)
         if now - float(state.get(s["symbol"], 0) or 0) < window:
             continue
         if send_chart_with_ai(s, regime_label=regime["label"]):
             state[s["symbol"]] = now
             sent += 1
-            print(f"Grafik+AI Sniper bildirimi gönderildi: {s['short']} ({s['score']})")
+            print(f"Grafik+AI bildirimi gönderildi: {s['short']} ({s['score']})")
 
     # 4) Akıllı Bülten: Borsa AÇIKKEN 15 dk'da bir, KAPALIYKEN sessiz modda 2 saatte bir
     open_interval = int(os.getenv("TOP_PICKS_INTERVAL_SEC", "840"))

@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 
 # ---------------- AYARLAR (GÜNLÜK AL-SAT + GERÇEKÇİ KOMİSYON) ----------------
 INITIAL_CAPITAL = float(os.getenv("PAPER_CAPITAL", "1500"))
-MIN_SCORE = int(os.getenv("PAPER_MIN_SCORE", "65"))          # Giriş için minimum güven puanı
+MIN_SCORE = int(os.getenv("PAPER_MIN_SCORE", "78"))          # Sadece yüksek kaliteli (78+) sinyallere gir
 MAX_OPEN = int(os.getenv("PAPER_MAX_POSITIONS", "7"))        # 7 slot: eski küçük pozisyonlar nakdi kilitlemesin
 MAX_PER_CATEGORY = int(os.getenv("PAPER_MAX_PER_CATEGORY", "7"))
 MAX_PER_SECTOR = int(os.getenv("PAPER_MAX_PER_SECTOR", "3")) # Aynı sektörden en fazla 3 hisse
@@ -22,7 +22,9 @@ MAX_POSITION_FRAC = float(os.getenv("PAPER_MAX_POS_FRAC", "0.26"))  # Tek pozisy
 MAX_EXPOSURE_FRAC = float(os.getenv("PAPER_MAX_EXPOSURE", "1.00"))  # Sermayenin %100'üne kadar aktif kullanım (sınırsız)
 COMMISSION_PER_ORDER = float(os.getenv("PAPER_COMMISSION_USD", "1.50"))  # Alış/satış başına sabit aracı kurum komisyonu ($1.50 — örn. Midas)
 FEE = float(os.getenv("PAPER_FEE_RATE", "0.0005"))           # %0.05 borsa/SEC kesintisi
-SLIP = float(os.getenv("PAPER_SLIP_RATE", "0.0007"))         # %0.07 spread/kayma
+SLIP = float(os.getenv("PAPER_SLIP_RATE", "0.0007"))         # %0.07 ana seans spread/kayma
+SLIP_EXTENDED = float(os.getenv("PAPER_SLIP_EXTENDED", "0.0030"))  # %0.30 Pre/After-Hours gerçekçi spread
+_active_slip = SLIP
 TIER_SPLIT = (1.00,)             # Tek temiz anlık giriş (emir bölüp 3x komisyon ödememek için)
 PEAK_TRAIL_PCT = float(os.getenv("PAPER_PEAK_TRAIL", "0.025"))  # TP1 sonrası zirveden %2.5 sıkı izleyen stop
 PLAN_TTL_CRYPTO = 1 * 86400
@@ -67,6 +69,8 @@ def _new_state():
         "day_start_date": "",
         "day_start_equity": INITIAL_CAPITAL,
         "circuit_breaker_date": "",
+        "consec_stops": 0,
+        "pause_until": 0,
         "seq": 0,
     }
 
@@ -173,7 +177,7 @@ def _sell(st, pos, qty, price, fx):
     qty = min(qty, pos["qty"])
     if qty <= 0:
         return 0.0
-    sell_price = price * (1 - SLIP)
+    sell_price = price * (1 - _active_slip)
     gross_usd = _to_usd(qty * sell_price, pos["currency"], fx)
     fee_usd = gross_usd * FEE
     comm_usd = min(COMMISSION_PER_ORDER, gross_usd * 0.25)
@@ -212,6 +216,16 @@ def _close_position(st, pos, price, fx, reason, now, events):
     st["positions"] = [p for p in st["positions"] if p["id"] != pos["id"]]
     _cancel_plan_for_symbol(st, pos["symbol"])
     st["cooldown"][pos["symbol"]] = now
+    # 3 Üst Üste Stop-Loss = 24 Saat Soğuma Modu
+    if pnl < 0 and "STOP-LOSS" in str(reason).upper():
+        st["consec_stops"] = int(st.get("consec_stops", 0)) + 1
+        if st["consec_stops"] >= 3:
+            st["pause_until"] = int(now + 86400)
+            st["consec_stops"] = 0
+            events.append("🧊 *3 ÜST ÜSTE STOP — 24 SAAT SOĞUMA MODU AKTİF*\nPiyasa testere modunda; yeni alımlar 24 saat durduruldu (mevcut stop/TP takibi sürer).")
+            _log(st, "SOĞUMA MODU (3 üst üste stop, 24s)")
+    elif pnl > 0:
+        st["consec_stops"] = 0
     icon = "✅" if pnl >= 0 else "🔻"
     comm = pos.get("commissions_usd", 0.0)
     msg = (f"{icon} *SANAL KAPANIŞ — {pos['short']}* ({reason})\n"
@@ -244,36 +258,69 @@ def _manage_positions(st, prices, fx, now, events):
 
         # 2b) Zirve takibi + Dinamik İzleyen Stop
         pos["peak_price"] = max(pos.get("peak_price", p), p)
+        is_rkt = bool(pos.get("is_rocket"))
+        trail_frac = 0.06 if is_rkt else PEAK_TRAIL_PCT
         if pos["tp_hit"] >= 1:
-            # TP1 sonrası kalan %50'yi zirveden %3.5 izleyen stopla koştur (büyük trendleri yakala!)
-            trail_stop = pos["peak_price"] * (1.0 - PEAK_TRAIL_PCT)
+            # TP1 sonrası kalanı zirveden izleyen stopla koştur (roketlerde %6 geniş izleme -> +%100/+%200 trendi yakala!)
+            trail_stop = pos["peak_price"] * (1.0 - trail_frac)
             if trail_stop > pos["stop"]:
                 pos["stop"] = trail_stop
-        elif avg_e > 0 and p >= avg_e * (1.0 + TRAIL_TRIGGER_PCT):
+        elif avg_e > 0 and p >= avg_e * (1.0 + (0.06 if is_rkt else TRAIL_TRIGGER_PCT)):
             lock_stop = avg_e * (1.0 + TRAIL_LOCK_PCT)
             if lock_stop > pos["stop"]:
                 pos["stop"] = lock_stop
                 pos["profit_locked"] = True
                 events.append(
                     f"🔒 *KÂR KİLİDİ AKTİF — {pos['short']}*\n"
-                    f"Fiyat: `{_fmt(p, cur)}` (+%{(p/avg_e - 1)*100:.1f}) | Yeni Stop: `{_fmt(lock_stop, cur)}` (+%{TRAIL_LOCK_PCT*100:.0f} kâr koruması)"
+                    f"Fiyat: `{_fmt(p, cur)}` (+%{(p/avg_e - 1)*100:.1f}) | Yeni Stop: `{_fmt(lock_stop, cur)}` (+%{TRAIL_LOCK_PCT*100:.1f} kâr koruması)"
                 )
                 _log(st, f"KÂR KİLİDİ {pos['short']} stop -> {lock_stop:.4f}")
 
-        # 3) Kâr al kademesi (TP1'de %35 kâr al, %65'i zirveden %2.5 izleyen stopla koştur -> büyük roketlerde daha yüksek kâr!)
+        # 3) Kâr al kademesi (Normalde %35, Rokette %30 TP1 sat -> kalan %65/%70 tavansız izleyen stopla koşar!)
         if pos["tp_hit"] == 0 and pos["qty"] > 1e-12 and p >= pos["tp1"]:
-            sell_qty = 0.35 * pos["orig_qty"]
+            take_frac = 0.30 if is_rkt else 0.35
+            sell_qty = take_frac * pos["orig_qty"]
             usd = _sell(st, pos, sell_qty, p, fx)
             pos["tp_hit"] = 1
-            pos["stop"] = max(pos["stop"], avg_e * 1.01, pos["peak_price"] * (1.0 - PEAK_TRAIL_PCT))
+            pos["stop"] = max(pos["stop"], avg_e * 1.01, pos["peak_price"] * (1.0 - trail_frac))
             _cancel_plan_for_symbol(st, pos["symbol"])
             events.append(
-                f"🎯 *SANAL KÂR AL TP1 (%35) — {pos['short']}*\n"
-                f"Fiyat: `{_fmt(p, cur)}` | Satılan: `{usd:.2f}$` | Kalan %65 izleyen stop: `{_fmt(pos['stop'], cur)}` (zirveden -%{PEAK_TRAIL_PCT*100:.1f})"
+                f"🎯 *SANAL KÂR AL TP1 (%{int(take_frac*100)}) — {pos['short']}*\n"
+                f"Fiyat: `{_fmt(p, cur)}` | Satılan: `{usd:.2f}$` | Kalan %{int((1-take_frac)*100)} izleyen stop: `{_fmt(pos['stop'], cur)}` (zirveden -%{trail_frac*100:.1f})"
             )
-            _log(st, f"TP1 (%35) {pos['short']} @ {p}")
+            _log(st, f"TP1 (%{int(take_frac*100)}) {pos['short']} @ {p}")
             if pos["qty"] <= 1e-12:
                 _close_position(st, pos, p, fx, "TP1 (tam çıkış)", now, events)
+
+        # 4) Kazanan Hisseye Ekleme (Pyramiding — Minervini kuralı: TP1 geçilip +%3 daha gidince risksiz ekleme)
+        if (
+            pos["tp_hit"] >= 1
+            and not pos.get("pyramided")
+            and pos["qty"] > 1e-12
+            and p >= pos["tp1"] * 1.03
+            and st["cash"] >= 180.0
+        ):
+            add_usd = min(180.0, st["cash"])
+            fill_p = p * (1 + _active_slip)
+            fee_u = add_usd * FEE
+            comm_u = min(COMMISSION_PER_ORDER, add_usd * 0.20)
+            net_u = max(1.0, add_usd - fee_u - comm_u)
+            add_qty = _to_local(net_u, cur, fx) / fill_p
+            st["cash"] -= add_usd
+            pos["qty"] += add_qty
+            pos["orig_qty"] += add_qty
+            pos["cost_local"] += add_qty * fill_p
+            pos["invested_usd"] += add_usd
+            pos["avg_entry"] = pos["cost_local"] / pos["orig_qty"]
+            pos["commissions_usd"] = pos.get("commissions_usd", 0.0) + fee_u + comm_u
+            st["total_commissions_usd"] = round(st.get("total_commissions_usd", 0.0) + fee_u + comm_u, 4)
+            pos["stop"] = max(pos["stop"], pos["avg_entry"] * 1.005)
+            pos["pyramided"] = True
+            events.append(
+                f"📈 *KAZANANA EKLEME (PYRAMIDING) — {pos['short']}*\n"
+                f"Fiyat: `{_fmt(fill_p, cur)}` | Eklenen: `{add_usd:.2f}$` (💸 Kom: `-{fee_u+comm_u:.2f}$`) | Yeni Stop: `{_fmt(pos['stop'], cur)}`"
+            )
+            _log(st, f"PYRAMIDING {pos['short']} +{add_usd:.0f}$ @ {fill_p:.4f}")
 
 
 def _process_plans(st, prices, fx, now, events):
@@ -311,7 +358,7 @@ def _process_plans(st, prices, fx, now, events):
                 base = max(p, t["price"])
             if not trig:
                 continue
-            fill_price = base * (1 + SLIP)
+            fill_price = base * (1 + _active_slip)
             usd = t["usd"]
             fee_usd = usd * FEE
             comm_usd = min(COMMISSION_PER_ORDER, usd * 0.20)
@@ -328,6 +375,7 @@ def _process_plans(st, prices, fx, now, events):
                     "score": plan["score"], "opened": int(now), "qty": 0.0, "orig_qty": 0.0,
                     "cost_local": 0.0, "invested_usd": 0.0, "proceeds_usd": 0.0,
                     "commissions_usd": 0.0, "tags": plan.get("tags", []),
+                    "is_rocket": bool(plan.get("is_rocket")),
                     "avg_entry": 0.0, "stop": plan["stop"], "stop0": plan["stop"],
                     "tp1": plan["tp1"], "tp2": plan["tp2"], "tp3": plan["tp3"], "tp_hit": 0,
                 }
@@ -401,6 +449,65 @@ def _rotate_stagnant_if_needed(st, setups, prices, fx, now, events):
     _close_position(st, victim, cur_p, fx, f"🔄 AKILLI ROTASYON (→ {hot['short']})", now, events)
 
 
+def _create_rocket_slot(st, setups, fx, now, events):
+    """
+    🚀 1 Özel Erken Roket Slotu (Max %15 kasa = ~$220):
+    RVOL >= 4x, +%8..+%40 erken patlama, VWAP üstü, -%8 sıkı stop, +%15 %30 kâr al + kalan %70 tavansız %6 izleyen stop!
+    """
+    if any(p.get("is_rocket") for p in st["positions"] + st["plans"]):
+        return
+    equity = _equity(st, fx)
+    budget = min(equity * 0.15, 220.0, st["cash"])
+    if budget < 120.0:
+        return
+
+    cands = []
+    for s in setups:
+        if not s.get("early_rocket") or s.get("earnings_warning"):
+            continue
+        sym = s["symbol"]
+        if _find_pos(st, sym) or any(p["symbol"] == sym for p in st["plans"]):
+            continue
+        if now - st["cooldown"].get(sym, 0) < COOLDOWN_AFTER_CLOSE:
+            continue
+        if s.get("vwap") and s["price"] < s["vwap"]:
+            continue
+        # Katalizör önceliği: pozitif haber / Short Squeeze / en yüksek RVOL
+        has_cat = 1 if ("POZİTİF" in str(s.get("news_bias", "")) or s.get("squeeze_candidate")) else 0
+        cands.append((has_cat, float(s.get("vol_ratio", 0)), float(s.get("change", 0)), s))
+
+    if not cands:
+        return
+    cands.sort(key=lambda x: (-x[0], -x[1], -x[2]))
+    s = cands[0][3]
+    price = float(s["price"])
+    stop = round(price * 0.92, 4)
+    tp1 = round(price * 1.15, 4)
+    tp2 = round(price * 1.40, 4)
+    tp3 = round(price * 2.00, 4)
+
+    st["seq"] += 1
+    pid = f"R{st['seq']}"
+    plan = {
+        "id": pid, "symbol": s["symbol"], "short": s["short"], "category": s["category"],
+        "sector": s.get("sector", "NASDAQ"), "currency": s["currency"],
+        "tv_symbol": s.get("tv_symbol", ""), "score": s["score"],
+        "tags": ["🚀ErkenRoket"], "is_rocket": True,
+        "created": int(now), "expires": int(now + PLAN_TTL_DEFAULT), "price_at_plan": price,
+        "stop": stop, "tp1": tp1, "tp2": tp2, "tp3": tp3,
+        "reserved": round(budget, 4), "budget": round(budget, 2),
+        "tiers": [{"kind": "market", "price": price, "usd": round(budget, 4), "filled": False}],
+    }
+    st["cash"] -= plan["reserved"]
+    st["plans"].append(plan)
+    events.append(
+        f"🚀 *ÖZEL ERKEN ROKET SLOTU — {s['short']}* (`{s['vol_ratio']}x` Hacim · `+{s['change']:.1f}%`)\n"
+        f"Fiyat: `${price}` | Bütçe: `{budget:.2f}$` (Maks risk `-%8` = ~`-{budget*0.08:.0f}$`)\n"
+        f"🛑 Stop: `${stop}` | 🎯 TP1 (%30): `${tp1}` (+%15) | Kalan %70: Tavansız `-%6` İzleyen Stop!"
+    )
+    _log(st, f"ROKET SLOT {s['short']} bütçe {budget:.0f}$ (RVOL {s['vol_ratio']}x)")
+
+
 def _create_plans(st, setups, fx, now, events, regime_scale=1.0):
     equity = _equity(st, fx)
     exposure = sum(p["reserved"] for p in st["plans"])
@@ -462,7 +569,7 @@ def _create_plans(st, setups, fx, now, events, regime_scale=1.0):
 
         budget = min(equity * MAX_POSITION_FRAC, equity * RISK_PER_TRADE / stop_frac)
         budget = min(budget, st["cash"], eff_exposure_cap - exposure)
-        if budget < 80:
+        if budget < 180:
             continue
 
         tags = []
@@ -676,6 +783,18 @@ def _summary_text(st, fx, weekly=False):
             icon = "✅" if cl["pnl_usd"] >= 0 else "🔻"
             lines.append(f"{icon} *{cl['short']}* ({cl['reason']}): `{cl['pnl_usd']:+.2f}$` ({cl['pnl_pct']:+.1f}%)")
 
+    if weekly and recent_closed:
+        try:
+            try:
+                import chart_ai
+            except ImportError:
+                from src import chart_ai
+            ai_auto = chart_ai.generate_weekly_ai_autopsy(recent_closed, stats)
+            if ai_auto:
+                lines.append(ai_auto)
+        except Exception:
+            pass
+
     lines.append("\n_Sanal simülasyon, gerçek para değildir._")
     return "\n".join(lines)
 
@@ -756,10 +875,12 @@ def build_scorecard():
     return "\n".join(lines)
 
 
-def process_scan(setups, notify=None, now=None, market_open=True, regime_scale=1.0, allow_new_entries=True):
-    """Her tarama sonrası çağrılır: borsa açıksa pozisyonları yönetir, akıllı rotasyon yapar ve yeni plan açar."""
+def process_scan(setups, notify=None, now=None, market_open=True, regime_scale=1.0, allow_new_entries=True, extended_hours=False):
+    """Her tarama sonrası çağrılır: borsa açıksa pozisyonları yönetir, pyramiding yapar ve yeni plan açar."""
+    global _active_slip
     if not setups:
         return None
+    _active_slip = SLIP_EXTENDED if extended_hours else SLIP
     allow_after = os.getenv("PAPER_ALLOW_AFTER_HOURS", "0") == "1"
     can_execute = bool(market_open or allow_after)
     with _lock:
@@ -796,8 +917,9 @@ def process_scan(setups, notify=None, now=None, market_open=True, regime_scale=1
                         f"Bugün yeni alım durduruldu; açık pozisyonların stop/TP takibi devam eder."
                     )
                     _log(st, f"DEVRE KESİCİ AKTİF ({day_ret*100:.2f}%)")
-            elif allow_new_entries:
-                _rotate_stagnant_if_needed(st, setups, prices, fx, now, events)
+            elif allow_new_entries and now >= float(st.get("pause_until", 0) or 0):
+                # 1) Önce varsa 1 Özel Erken Roket Slotu (max $220) + ana yüksek kaliteli (78+) planlar
+                _create_rocket_slot(st, setups, fx, now, events)
                 _create_plans(st, setups, fx, now, events, regime_scale=regime_scale)
                 # Yeni açılan planların %100 anlık (market) kademesini hemen doldur
                 _process_plans(st, prices, fx, now, events)

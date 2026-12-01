@@ -1500,11 +1500,18 @@ def is_us_market_open():
 
 
 def is_friday_entry_blocked():
-    """Cuma 14:30 NY (22:30 TR) sonrası hafta sonuna yeni pozisyon açmayı engeller (stop/TP takibi sürer)."""
+    """
+    Yeni alım için tuzak zamanları engeller (stop/TP takibi kesintisiz devam eder):
+    1) ABD açılış ilk 15 dakika çalkantısı: 09:30 - 09:45 NY (17:30 - 17:45 TR)
+    2) Cuma 14:30 NY (22:30 TR) sonrası hafta sonu gap riski
+    """
     try:
         from zoneinfo import ZoneInfo
         ny = datetime.now(ZoneInfo("America/New_York"))
-        if ny.weekday() == 4 and (ny.hour * 60 + ny.minute) >= 870:  # Cuma 14:30 ET+
+        mins = ny.hour * 60 + ny.minute
+        if ny.weekday() < 5 and 570 <= mins < 585:  # 09:30 - 09:45 ET açılış tuzağı
+            return True
+        if ny.weekday() == 4 and mins >= 870:       # Cuma 14:30 ET+
             return True
     except Exception:
         pass
@@ -1980,12 +1987,24 @@ def _compute_setup_from_df(df, meta):
     else:
         risk_label, risk_level = "🔴 Yüksek Risk", "high"
 
-    # Ucuz hisse / likidite / FOMO koruma bayrağı (otomatik alım filtresi)
+    # Ucuz hisse / likidite / FOMO koruma bayrağı (ana portföy filtresi)
     tradeable = (
         price >= MIN_DAYTRADE_PRICE
         and (avg_dollar_vol == 0 or avg_dollar_vol >= MIN_DOLLAR_VOL)
         and change_pct <= MAX_CHASE_PCT
     )
+
+    # 🚀 ERKEN ROKET ADAYI (Lotto / Runner Slotu: $1-$25, RVOL >= 4x, +%8..+%40 erken patlama, likit >= $500k)
+    early_rocket = (
+        1.0 <= price <= 25.0
+        and vol_ratio >= 4.0
+        and 8.0 <= change_pct <= 40.0
+        and (avg_dollar_vol == 0 or avg_dollar_vol >= 500_000)
+        and price > ema20
+    )
+    if early_rocket:
+        score = min(98, score + 10)
+        reasons.insert(0, f"🚀 ERKEN ROKET (+%{change_pct:.1f}, {vol_ratio:.1f}x hacim)")
 
     score = max(5, min(98, int(score)))
 
@@ -2035,6 +2054,7 @@ def _compute_setup_from_df(df, meta):
         "price": _fmt_price(price), "change": round(change_pct, 2), "rsi": round(rsi, 1),
         "vol_ratio": round(vol_ratio, 2), "atr_pct": round(atr_pct, 2),
         "dollar_vol": round(avg_dollar_vol, 0), "tradeable": tradeable,
+        "early_rocket": early_rocket,
         "oversold_bounce": oversold_bounce,
         "rs_vs_ndx": rs_vs_ndx, "rs_leader": rs_leader,
         "risk_score": risk_score, "risk_label": risk_label, "risk_level": risk_level,
