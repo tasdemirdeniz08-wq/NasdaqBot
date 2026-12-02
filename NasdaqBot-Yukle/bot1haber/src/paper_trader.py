@@ -451,14 +451,15 @@ def _rotate_stagnant_if_needed(st, setups, prices, fx, now, events):
 
 def _create_rocket_slot(st, setups, fx, now, events):
     """
-    🚀 1 Özel Erken Roket Slotu (Max %15 kasa = ~$220):
+    🚀 2 Özel Erken Roket Slotu (Her biri max $300 = %20 kasa):
     RVOL >= 4x, +%8..+%40 erken patlama, VWAP üstü, -%8 sıkı stop, +%15 %30 kâr al + kalan %70 tavansız %6 izleyen stop!
     """
-    if any(p.get("is_rocket") for p in st["positions"] + st["plans"]):
+    open_rockets = sum(1 for p in st["positions"] + st["plans"] if p.get("is_rocket"))
+    if open_rockets >= 2:
         return
     equity = _equity(st, fx)
-    budget = min(equity * 0.15, 220.0, st["cash"])
-    if budget < 120.0:
+    budget = min(equity * 0.20, 300.0, st["cash"])
+    if budget < 140.0:
         return
 
     cands = []
@@ -527,16 +528,25 @@ def _create_plans(st, setups, fx, now, events, regime_scale=1.0):
             sec_count[sec] = sec_count.get(sec, 0) + 1
 
     eff_exposure_cap = equity * MAX_EXPOSURE_FRAC
-    # Eşit puanlı (ör. 98/100) hisselerde: ORB kırılımı + RVOL hacmi + o günkü yükseliş hızı en yüksek olanı seç!
+    # Hızlı / High-Beta (ATR >= %3.5) + ORB + RVOL + o günkü yükseliş hızı en yüksek olanları seç!
     cands = sorted(
-        [s for s in setups if s["score"] >= MIN_SCORE and s.get("change", 0) > 0.2],
+        [
+            s for s in setups
+            if s["score"] >= MIN_SCORE
+            and s.get("change", 0) > 0.2
+            and float(s.get("atr_pct", 4.0) or 4.0) >= 3.5
+        ],
         key=lambda x: (
             -int(x["score"]),
             -(1 if x.get("orb_breakout") else 0),
+            -float(x.get("atr_pct", 0.0) or 0.0),
             -float(x.get("vol_ratio", 1.0)),
             -float(x.get("change", 0.0)),
         ),
     )
+    # 1 adet Erken Roket Slotu boşsa kasada $260 roket rezervi koru (ağır hisseler roket nakdini bitirmesin!)
+    has_rocket = any(p.get("is_rocket") for p in st["positions"] + st["plans"])
+    rocket_reserve = 260.0 if not has_rocket else 0.0
     for s in cands:
         if slots >= MAX_OPEN:
             break
@@ -567,8 +577,9 @@ def _create_plans(st, setups, fx, now, events, regime_scale=1.0):
         if not (0.01 <= stop_frac <= 0.20):
             continue
 
+        avail_cash = max(0.0, st["cash"] - rocket_reserve)
         budget = min(equity * MAX_POSITION_FRAC, equity * RISK_PER_TRADE / stop_frac)
-        budget = min(budget, st["cash"], eff_exposure_cap - exposure)
+        budget = min(budget, avail_cash, eff_exposure_cap - exposure)
         if budget < 180:
             continue
 
