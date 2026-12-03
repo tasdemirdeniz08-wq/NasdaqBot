@@ -770,6 +770,7 @@ def main():
         import paper_trader as _pt
         paper_trader_mod = _pt
         ext_hrs = ("PRE-MARKET" in market_status) or ("AFTER-HOURS" in market_status)
+        # Pre-Market + Ana Seans + After-Hours açık (Pre/After-Hours canlı 15m prepost fiyatı + %0.30 spread ile!)
         res = _pt.process_scan(
             setups,
             notify=send_telegram,

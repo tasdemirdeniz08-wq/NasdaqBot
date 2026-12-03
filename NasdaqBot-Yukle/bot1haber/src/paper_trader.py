@@ -265,16 +265,28 @@ def _manage_positions(st, prices, fx, now, events):
             trail_stop = pos["peak_price"] * (1.0 - trail_frac)
             if trail_stop > pos["stop"]:
                 pos["stop"] = trail_stop
-        elif avg_e > 0 and p >= avg_e * (1.0 + (0.06 if is_rkt else TRAIL_TRIGGER_PCT)):
-            lock_stop = avg_e * (1.0 + TRAIL_LOCK_PCT)
-            if lock_stop > pos["stop"]:
+        elif avg_e > 0:
+            # Kademeli Kâr Kilidi (Progressive Trailing): TP1 gelmeden bile büyük kârları geri verme!
+            gain_frac = (p / avg_e) - 1.0
+            lock_stop = None
+            lock_lbl = ""
+            if not is_rkt and gain_frac >= 0.10:
+                lock_stop = avg_e * 1.07
+                lock_lbl = "+%7.0"
+            elif not is_rkt and gain_frac >= 0.07:
+                lock_stop = avg_e * 1.04
+                lock_lbl = "+%4.0"
+            elif gain_frac >= (0.06 if is_rkt else TRAIL_TRIGGER_PCT):
+                lock_stop = avg_e * (1.0 + TRAIL_LOCK_PCT)
+                lock_lbl = f"+%{TRAIL_LOCK_PCT*100:.1f}"
+            if lock_stop and lock_stop > pos["stop"]:
                 pos["stop"] = lock_stop
                 pos["profit_locked"] = True
                 events.append(
-                    f"🔒 *KÂR KİLİDİ AKTİF — {pos['short']}*\n"
-                    f"Fiyat: `{_fmt(p, cur)}` (+%{(p/avg_e - 1)*100:.1f}) | Yeni Stop: `{_fmt(lock_stop, cur)}` (+%{TRAIL_LOCK_PCT*100:.1f} kâr koruması)"
+                    f"🔒 *KÂR KİLİDİ YÜKSELTİLDİ — {pos['short']}*\n"
+                    f"Fiyat: `{_fmt(p, cur)}` (+%{gain_frac*100:.1f}) | Yeni Stop: `{_fmt(lock_stop, cur)}` ({lock_lbl} kâr koruması)"
                 )
-                _log(st, f"KÂR KİLİDİ {pos['short']} stop -> {lock_stop:.4f}")
+                _log(st, f"KÂR KİLİDİ {pos['short']} ({lock_lbl}) stop -> {lock_stop:.4f}")
 
         # 3) Kâr al kademesi (Normalde %35, Rokette %30 TP1 sat -> kalan %65/%70 tavansız izleyen stopla koşar!)
         if pos["tp_hit"] == 0 and pos["qty"] > 1e-12 and p >= pos["tp1"]:
@@ -830,15 +842,22 @@ def build_scorecard():
     pf = f"{stats['profit_factor']}" if stats["profit_factor"] is not None else "-"
     tot_comm = st.get("total_commissions_usd", 0.0)
 
+    closed = st.get("closed", [])
+    real_closed = [c for c in closed if "ROTASYON" not in str(c.get("reason", ""))]
+    real_wins = [c for c in real_closed if c.get("pnl_usd", 0) > 0]
+    real_line = (
+        f"🎯 Gerçek Strateji (Eski Bug Hariç): `{len(real_wins)}/{len(real_closed)}` (`%{round(len(real_wins)/len(real_closed)*100,1)}`)"
+        if real_closed else ""
+    )
+
     lines = [
         "🏆 *NASDAQ BOT SİNYAL KARNESİ (ŞEFFAF RAPOR)*",
         f"💰 Net Varlık: `{eq:.2f}$` (`{ret_pct:+.2f}%`) | 💸 Komisyon: `-{tot_comm:.2f}$`",
-        f"📊 Kapanan İşlem: `{stats['closed_count']}` | Kazanma Oranı: `{wr}` | Profit Factor: `{pf}`",
-        f"📉 Maks. Düşüş (Drawdown): `-%{stats['max_drawdown_pct']}`",
+        f"📊 Kapanan İşlem: `{stats['closed_count']}` | Toplam Kazanma: `{wr}` | Profit Factor: `{pf}`",
     ]
-
-    # Rekor Kıran İşlemler (kapanan en iyi 5)
-    closed = st.get("closed", [])
+    if real_line:
+        lines.append(real_line)
+    lines.append(f"📉 Maks. Düşüş (Drawdown): `-%{stats['max_drawdown_pct']}`")
     winners = sorted([c for c in closed if c.get("pnl_usd", 0) > 0], key=lambda x: -x.get("pnl_pct", 0))
     if winners:
         lines.append("\n🚀 *Rekor Kıran Kapanan İşlemler:*")

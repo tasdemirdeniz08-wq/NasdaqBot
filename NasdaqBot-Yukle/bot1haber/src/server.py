@@ -2282,7 +2282,13 @@ def _compute_intraday_signals(symbol):
                 orb_high = _fmt_price(orb_h)
                 orb_breakout = cur_c > orb_h * 1.002
 
-        return {"vwap": vwap, "orb_high": orb_high, "orb_breakout": orb_breakout}
+        live_price = None
+        if len(day_df) >= 1:
+            lp = float(day_df["Close"].astype(float).iloc[-1])
+            if lp > 0:
+                live_price = _fmt_price(lp)
+
+        return {"vwap": vwap, "orb_high": orb_high, "orb_breakout": orb_breakout, "live_price": live_price}
     except Exception:
         return None
 
@@ -2337,9 +2343,12 @@ def _enrich_with_options_and_news(setups, top_n=15):
             s["score"] = max(5, min(98, s["score"] + opt["score_delta"]))
             extra_notes.append(opt["summary"])
 
-        # 2) Gün içi 15m VWAP + 30 dk Açılış Kırılımı (ORB) teyidi
+        # 2) Gün içi 15m VWAP + 30 dk Açılış Kırılımı (ORB) + Pre/After-Hours canlı son fiyat
         intra = _compute_intraday_signals(sym)
         if intra:
+            live_p = intra.get("live_price")
+            if live_p and live_p > 0:
+                s["price"] = live_p
             vwap = intra.get("vwap")
             if vwap:
                 s["vwap"] = vwap
