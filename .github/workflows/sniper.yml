@@ -12,7 +12,7 @@ concurrency:
 jobs:
   scan:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 14
     permissions:
       contents: write
     steps:
@@ -36,7 +36,10 @@ jobs:
 
       - name: NASDAQ tarama ve 1500$ sanal portfoy
         working-directory: NasdaqBot-Yukle/bot1haber
-        env:
+        env:         
+          WATCH_LOOP_MINUTES: "11"
+          WATCH_INTERVAL_SEC: "180"
+    
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           CHAT_ID: ${{ secrets.CHAT_ID }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
