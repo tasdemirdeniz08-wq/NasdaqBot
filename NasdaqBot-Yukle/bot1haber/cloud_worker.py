@@ -28,6 +28,11 @@ MIN_SCORE = int(os.getenv("SNIPER_MIN_SCORE", "90"))
 DEDUP_SECONDS = {"KRİPTO": 6 * 3600}
 DEFAULT_DEDUP = 24 * 3600
 TR_TZ = timezone(timedelta(hours=3))
+JOB_START = time.time()
+# Tam taramadan sonra işin kalan süresinde (toplam dakika) hafif pozisyon bekçisi çalışır (0 = kapalı)
+WATCH_LOOP_SEC = int(float(os.getenv("WATCH_LOOP_MINUTES", "0") or 0) * 60)
+# Erken Roket Telegram alarmları (slot kapalıyken varsayılan kapalı; sadece bilgi amaçlı radar)
+ROCKET_ALERTS = os.getenv("ROCKET_ALERTS", "0") == "1"
 
 
 def load_state():
@@ -736,6 +741,41 @@ def process_telegram_commands(state, setups, market_open, market_status, regime,
         print(f"Toplam {handled} Telegram komutu yanıtlandı.")
 
 
+def watch_loop(deadline, interval_sec=None):
+    """
+    Tam taramadan sonra, aynı iş içinde (aynı kilit, durum dosyası çakışması yok) birkaç dakikada bir
+    sadece açık pozisyonların canlı fiyatını çekip stop / kâr kilidi / hedefleri kontrol eder.
+    """
+    interval_sec = int(interval_sec or os.getenv("WATCH_INTERVAL_SEC", "180"))
+    try:
+        import paper_trader as _pt
+    except Exception as e:
+        print(f"Bekçi: paper_trader yüklenemedi: {e}")
+        return
+    print(f"Bekçi döngüsü başladı (her {interval_sec} sn, ~{int(deadline - time.time())} sn kaldı)")
+    while time.time() + interval_sec + 20 < deadline:
+        time.sleep(interval_sec)
+        try:
+            is_open, status = server.is_us_market_open()
+            if not is_open:
+                print(f"Bekçi: borsa kapalı ({status}), döngü bitti.")
+                break
+            st = _pt.load_state()
+            syms = sorted({p["symbol"] for p in st.get("positions", [])} | {p["symbol"] for p in st.get("plans", [])})
+            if not syms:
+                print("Bekçi: izlenecek pozisyon yok, döngü bitti.")
+                break
+            live = server.get_live_prices(syms)
+            if not live:
+                print("Bekçi: canlı fiyat alınamadı, bir sonraki turu bekliyor.")
+                continue
+            ext = ("PRE-MARKET" in status) or ("AFTER-HOURS" in status)
+            res = _pt.watch_positions(live, notify=send_telegram, extended_hours=ext)
+            print(f"Bekçi: {len(live)}/{len(syms)} fiyat | sonuç: {res}")
+        except Exception as e:
+            print(f"Bekçi hata: {e}")
+
+
 def main():
     server.SNIPER_MIN_SCORE = MIN_SCORE
     server._notify_sniper_telegram = lambda s: None
@@ -770,6 +810,17 @@ def main():
         import paper_trader as _pt
         paper_trader_mod = _pt
         ext_hrs = ("PRE-MARKET" in market_status) or ("AFTER-HOURS" in market_status)
+        # Elde tutulan hisselerin fiyatını canlı (Pre/After-Hours dahil) fiyatla yenile: stoplar bayat mumla değerlendirilmesin
+        try:
+            _st0 = _pt.load_state()
+            held = sorted({p["symbol"] for p in _st0.get("positions", [])} | {p["symbol"] for p in _st0.get("plans", [])})
+            live_px = server.get_live_prices(held) if (held and market_open) else {}
+            for s_ in setups:
+                if s_["symbol"] in live_px:
+                    s_["price"] = live_px[s_["symbol"]]
+            print(f"Canlı fiyat yenilendi: {len(live_px)}/{len(held)} elde tutulan hisse")
+        except Exception as e:
+            print(f"Canlı fiyat yenileme hatası: {e}")
         # Pre-Market + Ana Seans + After-Hours açık (Pre/After-Hours canlı 15m prepost fiyatı + %0.30 spread ile!)
         res = _pt.process_scan(
             setups,
@@ -791,7 +842,7 @@ def main():
             print(f"Sanal portföy net varlık: {res['equity']:.2f}$ | komisyon: -{paper_summary['commissions']:.2f}$ | olay: {res['events']}")
 
     # 3) Sniper fırsat bildirimleri (>= 90/100) + Erken Roket Alarmları (RVOL 4x+, +%8..+%40) — Grafik + AI Analizi ile!
-    alerts = [s for s in setups if (s["score"] >= MIN_SCORE and s.get("tradeable", True)) or s.get("early_rocket")]
+    alerts = [s for s in setups if (s["score"] >= MIN_SCORE and s.get("tradeable", True)) or (ROCKET_ALERTS and s.get("early_rocket"))]
     sent = 0
     for s in alerts[:3]:
         window = 12 * 3600 if s.get("early_rocket") else DEDUP_SECONDS.get(s["category"], DEFAULT_DEDUP)
@@ -851,6 +902,10 @@ def main():
             cleaned[k] = v
     save_state(cleaned)
     print(f"Bitti. Fırsat: {len(alerts)} | Gönderilen: {sent}")
+
+    # 8) Kalan sürede hafif pozisyon bekçisi (stop/kâr kilidi/hedef kontrolü birkaç dakikada bir)
+    if os.getenv("PAPER_TRADING", "1") == "1" and WATCH_LOOP_SEC > 0:
+        watch_loop(deadline=JOB_START + WATCH_LOOP_SEC)
 
 
 if __name__ == "__main__":

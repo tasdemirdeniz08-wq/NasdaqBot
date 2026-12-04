@@ -2072,6 +2072,51 @@ def _compute_setup_from_df(df, meta):
         "summary": " • ".join(reasons[:3]), "scanned_at": datetime.now().strftime("%H:%M")
     }
 
+def get_live_prices(symbols):
+    """
+    Verilen hisseler için en güncel son fiyatı (Pre/After-Hours dahil, 1 dk mum) döndürür.
+    Alınamayan sembol sonuçta yer almaz (çağıran taraf eski fiyatı korur).
+    """
+    out = {}
+    syms = [str(s).strip().upper() for s in (symbols or []) if s]
+    if not syms:
+        return out
+
+    def _pick(raw, sym, n):
+        try:
+            if hasattr(raw.columns, "levels") and sym in raw.columns.get_level_values(0):
+                return raw[sym]
+        except Exception:
+            pass
+        return raw if n == 1 else None
+
+    for interval, period in (("1m", "1d"), ("5m", "2d")):
+        missing = [s for s in syms if s not in out]
+        if not missing:
+            break
+        try:
+            import yfinance as yf
+            raw = yf.download(missing, period=period, interval=interval, prepost=True, group_by="ticker",
+                              progress=False, auto_adjust=False, threads=False)
+            if raw is None or raw.empty:
+                continue
+            for sym in missing:
+                try:
+                    sub = _pick(raw, sym, len(missing))
+                    if sub is None:
+                        continue
+                    if hasattr(sub.columns, "levels"):
+                        sub.columns = [c[0] if isinstance(c, tuple) else c for c in sub.columns]
+                    closes = sub["Close"].dropna()
+                    if len(closes) and float(closes.iloc[-1]) > 0:
+                        out[sym] = _fmt_price(float(closes.iloc[-1]))
+                except Exception:
+                    continue
+        except Exception as e:
+            print(f"get_live_prices hata ({interval}): {e}")
+    return out
+
+
 def _fetch_yfinance_ohlcv(symbol, period="6mo", interval="1d"):
     import yfinance as yf
     try:

@@ -25,6 +25,10 @@ FEE = float(os.getenv("PAPER_FEE_RATE", "0.0005"))           # %0.05 borsa/SEC k
 SLIP = float(os.getenv("PAPER_SLIP_RATE", "0.0007"))         # %0.07 ana seans spread/kayma
 SLIP_EXTENDED = float(os.getenv("PAPER_SLIP_EXTENDED", "0.0030"))  # %0.30 Pre/After-Hours gerçekçi spread
 _active_slip = SLIP
+# Erken Roket slotu: canlı sonuç net zarar verdi (4 işlemde -$68.57) -> varsayılan KAPALI (PAPER_ROCKET_SLOT=1 ile açılır)
+ROCKET_SLOT_ENABLED = os.getenv("PAPER_ROCKET_SLOT", "0") == "1"
+# Stop mesafesi üst sınırı (eskiden %20'ydi; geniş stoplar tek işlemde $50-60 götürebiliyordu)
+MAX_STOP_FRAC = float(os.getenv("PAPER_MAX_STOP_FRAC", "0.12"))
 TIER_SPLIT = (1.00,)             # Tek temiz anlık giriş (emir bölüp 3x komisyon ödememek için)
 PEAK_TRAIL_PCT = float(os.getenv("PAPER_PEAK_TRAIL", "0.025"))  # TP1 sonrası zirveden %2.5 sıkı izleyen stop
 PLAN_TTL_CRYPTO = 1 * 86400
@@ -558,7 +562,7 @@ def _create_plans(st, setups, fx, now, events, regime_scale=1.0):
     )
     # 1 adet Erken Roket Slotu boşsa kasada $260 roket rezervi koru (ağır hisseler roket nakdini bitirmesin!)
     has_rocket = any(p.get("is_rocket") for p in st["positions"] + st["plans"])
-    rocket_reserve = 260.0 if not has_rocket else 0.0
+    rocket_reserve = 260.0 if (ROCKET_SLOT_ENABLED and not has_rocket) else 0.0
     for s in cands:
         if slots >= MAX_OPEN:
             break
@@ -586,7 +590,7 @@ def _create_plans(st, setups, fx, now, events, regime_scale=1.0):
             continue
         avg_full = price
         stop_frac = (avg_full - stop) / avg_full
-        if not (0.01 <= stop_frac <= 0.20):
+        if not (0.01 <= stop_frac <= MAX_STOP_FRAC):
             continue
 
         avail_cash = max(0.0, st["cash"] - rocket_reserve)
@@ -905,6 +909,68 @@ def build_scorecard():
     return "\n".join(lines)
 
 
+def watch_positions(live_prices, notify=None, now=None, extended_hours=False):
+    """
+    Hafif pozisyon bekçisi (tarama yapmaz, yeni plan açmaz):
+    yalnızca açık pozisyon/planların canlı fiyatıyla stop, kâr kilidi, TP ve plan dolumunu işler.
+    Durum sadece anlamlı bir değişiklik olursa kaydedilir (gereksiz commit üretmez).
+    """
+    global _active_slip
+    prices = {}
+    for sym, px in (live_prices or {}).items():
+        try:
+            v = float(px)
+        except Exception:
+            continue
+        if v > 0:
+            prices[sym] = {"symbol": sym, "price": v}
+    if not prices:
+        return None
+    _active_slip = SLIP_EXTENDED if extended_hours else SLIP
+    with _lock:
+        st = load_state()
+        now = now or time.time()
+        events = []
+        fx = _get_fx(st)
+        snap = {p["id"]: (p["stop"], p.get("peak_price", 0.0)) for p in st["positions"]}
+        n_closed = len(st["closed"])
+        _manage_positions(st, prices, fx, now, events)
+        _process_plans(st, prices, fx, now, events)
+        significant = bool(events) or len(st["closed"]) != n_closed
+        if not significant:
+            for p in st["positions"]:
+                old_stop, old_peak = snap.get(p["id"], (p["stop"], 0.0))
+                if p["stop"] > old_stop + 1e-9 or p.get("peak_price", 0.0) > old_peak * 1.015 + 1e-9:
+                    significant = True
+                    break
+        if significant:
+            st["fx"] = fx
+            for sym, s in prices.items():
+                st["last_prices"][sym] = s["price"]
+            equity = _equity(st, fx)
+            st["equity_curve"].append([int(now), round(equity, 2)])
+            st["equity_curve"] = st["equity_curve"][-MAX_CURVE_POINTS:]
+            save_state(st)
+
+    if events and notify:
+        chunk, size = [], 0
+        for ev in events:
+            if size + len(ev) > 3500 and chunk:
+                try:
+                    notify("\n\n".join(chunk))
+                except Exception:
+                    pass
+                chunk, size = [], 0
+            chunk.append(ev)
+            size += len(ev) + 2
+        if chunk:
+            try:
+                notify("\n\n".join(chunk))
+            except Exception:
+                pass
+    return {"events": len(events), "saved": significant}
+
+
 def process_scan(setups, notify=None, now=None, market_open=True, regime_scale=1.0, allow_new_entries=True, extended_hours=False):
     """Her tarama sonrası çağrılır: borsa açıksa pozisyonları yönetir, pyramiding yapar ve yeni plan açar."""
     global _active_slip
@@ -949,7 +1015,8 @@ def process_scan(setups, notify=None, now=None, market_open=True, regime_scale=1
                     _log(st, f"DEVRE KESİCİ AKTİF ({day_ret*100:.2f}%)")
             elif allow_new_entries and now >= float(st.get("pause_until", 0) or 0):
                 # 1) Önce varsa 1 Özel Erken Roket Slotu (max $220) + ana yüksek kaliteli (78+) planlar
-                _create_rocket_slot(st, setups, fx, now, events)
+                if ROCKET_SLOT_ENABLED:
+                    _create_rocket_slot(st, setups, fx, now, events)
                 _create_plans(st, setups, fx, now, events, regime_scale=regime_scale)
                 # Yeni açılan planların %100 anlık (market) kademesini hemen doldur
                 _process_plans(st, prices, fx, now, events)
