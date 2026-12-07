@@ -34,12 +34,11 @@ jobs:
           key: sniper-state-${{ github.run_id }}
           restore-keys: sniper-state-
 
-      - name: NASDAQ tarama ve 1500$ sanal portfoy
+      - name: NASDAQ tarama ve 1000$ sanal portfoy
         working-directory: NasdaqBot-Yukle/bot1haber
-        env:         
+        env:
           WATCH_LOOP_MINUTES: "11"
           WATCH_INTERVAL_SEC: "180"
-    
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           CHAT_ID: ${{ secrets.CHAT_ID }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
@@ -63,6 +62,7 @@ jobs:
           git add paper_state.json dashboard_data.json || true
           if ! git diff --cached --quiet; then
             git commit -m "paper state guncellendi"
-            git pull --rebase
-            git push
+            for i in 1 2 3; do
+              git pull --rebase && git push && break || sleep 3
+            done
           fi
