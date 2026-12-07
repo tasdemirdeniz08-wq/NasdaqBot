@@ -4,6 +4,8 @@ Profesyonel FinTech Mum Grafik (Candlestick + Risk/Ödül Kutuları + Hacim + RS
 - Groq API (GROQ_API_KEY) varsa hisse haberlerini ve teknik verileri değerlendirerek kısa Türkçe AI yorumu üretir.
 """
 import os
+import re
+import json
 import tempfile
 import requests
 
@@ -90,6 +92,204 @@ def classify_news_with_ai(symbol, headlines):
     except Exception:
         pass
     return None
+
+
+_RED_FLAG_NEWS = (
+    "public offering", "direct offering", "secondary offering", "share offering", "stock offering", "atm offering",
+    "dilution", "dilutive", "reverse split", "bankruptcy", "chapter 11", "delist",
+    "sec investigation", "sec probe", "doj probe", "fraud", "accounting irregularities", "class action",
+    "clinical hold", "fda reject", "complete response letter",
+    "guidance cut", "cuts guidance", "lowers guidance", "slashed forecast",
+    "misses estimates", "missed estimates", "downgraded to sell", "downgrade to sell", "downgrade to underperform",
+    "product recall", "data breach", "ceo resigns", "cfo resigns", "mass layoffs",
+)
+
+_CLICKBAIT_NEWS = (
+    "stocks to watch", "should you buy", "is it a buy", "millionaire",
+    "top 3", "top 5", "best stocks", "motley fool", "what to know", "here's why", "market recap",
+)
+
+_POS_CATALYST_PHRASES = (
+    "beats estimates", "beat estimates", "earnings beat", "raises guidance", "raised guidance", "hikes guidance",
+    "strong guidance", "fda approval", "fda approves", "fda clears", "breakthrough therapy",
+    "wins contract", "major contract", "awarded contract", "strategic partnership", "partnership with",
+    "upgraded to buy", "upgrade to outperform", "price target raised", "raises price target",
+    "share buyback", "buyback program", "record revenue", "record earnings",
+    "surges on", "soars on", "jumps on", "beat", "upgrade", "approval", "contract", "partnership",
+    "rekor", "onay", "anlaşma", "beklentiyi aştı",
+)
+
+_NEG_CATALYST_PHRASES = (
+    "misses", "downgrade", "lawsuit", "probe", "cut", "plunge", "slump", "tumbles",
+    "drops on", "falls on", "warning", "weak guidance", "loss widens",
+    "zarar", "soruşturma", "düşüş", "beklenti altı",
+)
+
+
+def _normalize_news_items(news_items):
+    norm = []
+    for it in (news_items or []):
+        if isinstance(it, dict):
+            title = str(it.get("title") or "").strip()
+            age_h = it.get("age_hours")
+            fresh = bool(it.get("fresh", True if age_h is None else age_h <= 72))
+            src = str(it.get("source") or "").strip()
+        else:
+            title = str(it or "").strip()
+            age_h = None
+            fresh = True
+            src = ""
+        if title:
+            norm.append({"title": title, "age_hours": age_h, "fresh": fresh, "source": src})
+    return norm
+
+
+def _format_news_verdict(verdict, strength, reason, fresh_count, source):
+    verdict = str(verdict or "BEKLE").upper()
+    if verdict not in ("AL", "BEKLE", "UZAK_DUR"):
+        verdict = "BEKLE"
+    strength = max(-10, min(10, int(strength or 0)))
+    reason_clean = str(reason or "").strip()[:110]
+    bias = "POZİTİF" if verdict == "AL" else ("NEGATİF" if verdict == "UZAK_DUR" else "NÖTR")
+    catalyst = "BULL" if verdict == "AL" else ("BEAR" if verdict == "UZAK_DUR" else "NONE")
+    return {
+        "verdict": verdict,
+        "bias": bias,
+        "catalyst": catalyst,
+        "strength": strength,
+        "veto": verdict == "UZAK_DUR",
+        "fresh_count": int(fresh_count),
+        "source": source,
+        "reason": reason_clean,
+    }
+
+
+def evaluate_news_trade_decision(symbol, news_items, setup_context=None):
+    """
+    Hisseye özel haberleri tarayarak yapılandırılmış işlem kararı üretir:
+    AL (taze somut pozitif katalizör), BEKLE (clickbait/nötr/eski), UZAK_DUR (kırmızı bayrak/negatif).
+    Groq API varsa AI JSON kararı, yoksa deterministik katalizör puanlaması kullanır.
+    """
+    items = _normalize_news_items(news_items)
+    fresh_items = [it for it in items if it["fresh"]]
+    if not items:
+        return _format_news_verdict(
+            "BEKLE", 0, "Son 72 saatte hisseye özel taze haber yok", 0, "YOK"
+        )
+
+    # 1) Kural-temelli Kırmızı Bayrak (Hard Veto) — Groq'tan önce çalışır
+    for it in items:
+        age_h = it["age_hours"]
+        if age_h is not None and age_h > 96:
+            continue
+        low = it["title"].lower()
+        for rf in _RED_FLAG_NEWS:
+            if rf in low:
+                return _format_news_verdict(
+                    "UZAK_DUR", -10, f"Kırmızı bayrak haber: {it['title'][:90]}", len(fresh_items), "KURAL-VETO"
+                )
+
+    # 2) Groq AI Yapılandırılmış JSON Kararı
+    api_key = os.getenv("GROQ_API_KEY", "").strip()
+    if api_key:
+        lines = []
+        for it in items[:5]:
+            if it["age_hours"] is not None:
+                age_tag = f"[{int(round(it['age_hours']))}s önce]"
+            else:
+                age_tag = "[Güncel]"
+            lines.append(f"- {age_tag} {it['title'][:130]}")
+        ctx_line = ""
+        if isinstance(setup_context, dict) and setup_context.get("price"):
+            ctx_line = (
+                f"\nTeknik Bağlam: Fiyat ${setup_context.get('price')} "
+                f"({setup_context.get('change', 0):+.2f}%), "
+                f"Hacim {setup_context.get('vol_ratio', 1.0)}x, "
+                f"Skor {setup_context.get('score', '-')}/100"
+            )
+        prompt = (
+            f"Sen disiplinli bir NASDAQ portföy yöneticisisin. {symbol} hissesi için aşağıdaki haber başlıklarına bakarak işlem kararı ver.\n"
+            f"Kurallar:\n"
+            f"- AL (strength 5..10): YALNIZCA son 72 saat içinde taze, somut ve hisseyi yükseltecek katalizör varsa "
+            f"(bilanço/beklenti aşımı, rehberlik yükseltme, FDA/ürün onayı, büyük sözleşme/ortaklık, analist upgrade/hedef yükseltme, hisse geri alımı, güçlü talep).\n"
+            f"- BEKLE (strength -2..4): Clickbait ('3 stocks to watch', 'should you buy'), genel piyasa yorumu, eski haber (>72s) veya zayıf/kararsız haberler.\n"
+            f"- UZAK_DUR (strength -10..-4): Negatif haber (bedelli/offering/dilution, bilanço kaçırma, not indirimi, soruşturma, dava, geri çağırma, zayıf beklenti).\n"
+            f"SADECE geçerli tek satır JSON döndür:\n"
+            f'{{"verdict": "AL" | "BEKLE" | "UZAK_DUR", "strength": -10..10, "reason": "Kısa 1 cümle Türkçe gerekçe (maks 95 karakter)"}}'
+            f"{ctx_line}\nHaberler:\n" + "\n".join(lines)
+        )
+        try:
+            r = requests.post(
+                "https://api.groq.com/openai/v1/chat/completions",
+                headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+                json={
+                    "model": os.getenv("GROQ_FAST_MODEL", "llama-3.1-8b-instant"),
+                    "messages": [{"role": "user", "content": prompt}],
+                    "temperature": 0.0,
+                    "max_tokens": 160,
+                },
+                timeout=12,
+            )
+            if r.status_code == 200:
+                raw = r.json()["choices"][0]["message"]["content"].strip()
+                cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw, flags=re.IGNORECASE | re.DOTALL).strip()
+                m = re.search(r"\{.*\}", cleaned, flags=re.DOTALL)
+                if m:
+                    parsed = json.loads(m.group(0))
+                    v = str(parsed.get("verdict") or "BEKLE").strip().upper()
+                    if v not in ("AL", "BEKLE", "UZAK_DUR"):
+                        v = "BEKLE"
+                    try:
+                        st_val = int(round(float(parsed.get("strength", 0))))
+                    except Exception:
+                        st_val = 0
+                    st_val = max(-10, min(10, st_val))
+                    reason_txt = str(parsed.get("reason") or "").strip()[:110]
+                    # Tazelik koruması: son 72s içinde taze haber yoksa AL olamaz
+                    if len(fresh_items) == 0 and v == "AL":
+                        v = "BEKLE"
+                        st_val = min(st_val, 3)
+                        reason_txt = (reason_txt[:85] + " (taze haber yok, >72s)").strip()
+                    return _format_news_verdict(v, st_val, reason_txt, len(fresh_items), "AI")
+        except Exception as e:
+            print(f"Groq news verdict fallback ({symbol}): {e}")
+
+    # 3) Akıllı Katalizör Yedek Motoru (GROQ yoksa veya API hatasında)
+    non_clickbait_fresh = []
+    for it in fresh_items:
+        low = it["title"].lower()
+        if any(cb in low for cb in _CLICKBAIT_NEWS):
+            continue
+        non_clickbait_fresh.append(it)
+
+    pos_hits = 0
+    neg_hits = 0
+    pos_title = ""
+    neg_title = ""
+    for it in non_clickbait_fresh:
+        low = it["title"].lower()
+        p_cnt = sum(1 for kw in _POS_CATALYST_PHRASES if kw in low)
+        n_cnt = sum(1 for kw in _NEG_CATALYST_PHRASES if kw in low)
+        if p_cnt > 0 and not pos_title:
+            pos_title = it["title"]
+        if n_cnt > 0 and not neg_title:
+            neg_title = it["title"]
+        pos_hits += p_cnt
+        neg_hits += n_cnt
+
+    if neg_hits > 0 and neg_hits >= pos_hits:
+        return _format_news_verdict(
+            "UZAK_DUR", -max(5, min(9, 4 + neg_hits * 2)),
+            f"Negatif haber: {neg_title[:85]}", len(fresh_items), "KATALİZÖR"
+        )
+    if pos_hits >= 1 and len(fresh_items) > 0:
+        return _format_news_verdict(
+            "AL", min(9, 5 + pos_hits * 2),
+            f"Pozitif katalizör: {pos_title[:85]}", len(fresh_items), "KATALİZÖR"
+        )
+    return _format_news_verdict(
+        "BEKLE", 0, "Net fiyat hareket ettiren taze katalizör bulunamadı", len(fresh_items), "KATALİZÖR"
+    )
 
 
 def generate_weekly_ai_autopsy(recent_closed, stats):

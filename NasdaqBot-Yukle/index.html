@@ -259,7 +259,7 @@
   <!-- TAB 4: PORTFÖY -->
   <div id="tab-portfolio" class="tab">
     <div class="card">
-      <div class="card-title"><span>💼 1500$ Sanal Portföy (Net)</span></div>
+      <div class="card-title"><span id="portTitle">💼 1000$ Sanal Portföy (Net)</span></div>
       <div class="kpi-grid" id="portKpis"></div>
       <div id="equityChartWrap" style="margin-top:12px"></div>
     </div>
@@ -475,11 +475,13 @@ function renderKarneAndPortfolio() {
     `<div class="row-item"><b>${tg}</b><span>${d.n} işlem · %${Math.round(d.w/d.n*100)}</span><b class="${d.pnl>=0?'green':'red'}">${d.pnl>=0?'+':''}$${d.pnl.toFixed(2)}</b></div>`
   ).join('') || '<div class="empty">Rozet istatistiği yeni işlemler kapandıkça dolacak.</div>';
 
+  const portTitleEl = document.getElementById('portTitle');
+  if (portTitleEl) portTitleEl.textContent = `💼 ${Math.round(p.initial || 1000)}$ Sanal Portföy (Net)`;
   document.getElementById('portKpis').innerHTML = `
     <div class="kpi"><div class="lbl">Toplam Varlık</div><div class="val">$${p.equity.toFixed(2)}</div><div class="sub ${retCls}">${p.return_pct>=0?'+':''}${p.return_pct}% net</div></div>
     <div class="kpi"><div class="lbl">Serbest Nakit</div><div class="val blue">$${p.cash.toFixed(2)}</div><div class="sub">Rezerve: $${p.reserved.toFixed(2)}</div></div>
   `;
-  renderEquityCurve(p.equity_curve || [], p.initial || 1500);
+  renderEquityCurve(p.equity_curve || [], p.initial || 1000);
   const openPos = p.positions || [];
   document.getElementById('portOpen').innerHTML = openPos.map(pos =>
     `<div class="row-item">

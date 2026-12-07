@@ -2,7 +2,7 @@
 Bulut NASDAQ Günlük Al-Sat (Day-Trade) Sniper + Görsel Grafik + AI Analiz İşçisi
 - Tüm NASDAQ borsasını (4.300+ hisse canlı ön eleme + 800 hisse derin analiz) tarar.
 - ABD piyasa saati, piyasa rejimi (NDX/VIX), 7-45 DTE opsiyon akışı, 15m VWAP, bilanço koruması ve ucuz hisse filtresi uygular.
-- Gerçekçi aracı kurum komisyonu ($1.50/emir + %0.05 kesinti + %0.07 kayma) ile 1500$ sanal portföyü yönetir.
+- Gerçekçi aracı kurum komisyonu ($1.50/emir + %0.05 kesinti + %0.07 kayma) ile 1000$ sanal portföyü yönetir.
 - Mum grafiği (PNG) + Groq AI analizi üretir ve Telegram'a görsel olarak gönderir.
 - Komutlar: /help, /durum, /sanal, /haftalik, /oneriler, /yukselenler, /analiz XLAB, /grafik NVDA, /ekle, /sil, /liste, /alarm
 """
@@ -155,11 +155,17 @@ def send_chart_with_ai(setup, regime_label="NÖTR", chat_id=None):
             f"Haftalık `{h.get('decision','-')} ({h.get('score','-')})`"
         )
     earn_s = "\n⚠️ *UYARI: Yakın bilanço tarihi riski!*" if setup.get("earnings_warning") else ""
+    nv = setup.get("news_verdict")
+    nr = setup.get("news_reason")
+    news_s = ""
+    if nv or setup.get("latest_news"):
+        lbl = f"{nv} — {nr}" if (nv and nr) else (nr or setup.get("latest_news", ""))
+        news_s = f"\n📰 *Haber Kararı:* `{setup.get('news_bias', nv or 'HABER')}` — _{lbl[:95]}_"
     caption = (
         f"📊 *{setup['short']}* — Skor `{setup['score']}/100` ({setup['decision']}) | {risk_lbl}\n"
         f"💰 Fiyat: `{c}{setup['price']}` ({setup['change']:+.2f}%){vwap_s}\n"
         f"⚡ Kırılım: `{c}{setup['breakout']}` | 🛡️ Destek: `{c}{setup['entry_1']}`\n"
-        f"🛑 Stop: `{c}{setup['stop_loss']}` (-%{setup['risk_pct']}) | 🎯 TP1 `{c}{setup['tp1']}` / TP2 `{c}{setup['tp2']}`{hz_line}{earn_s}\n\n"
+        f"🛑 Stop: `{c}{setup['stop_loss']}` (-%{setup['risk_pct']}) | 🎯 TP1 `{c}{setup['tp1']}` / TP2 `{c}{setup['tp2']}`{hz_line}{news_s}{earn_s}\n\n"
         f"🤖 *AI Analizi:*\n{ai_txt}\n\n"
         f"_Yatırım tavsiyesi değildir._"
     )
@@ -180,7 +186,16 @@ def build_message(s, ai_txt=None):
     c = s["currency"]
     opt_line = f"📊 {s['options']['summary']}\n" if s.get("options") and s["options"].get("summary") else ""
     vwap_line = f"📏 Gün İçi VWAP: `{c}{s['vwap']}` ({'Üstünde 🟢' if s['price'] >= s['vwap'] else 'Altında 🔴'})\n" if s.get("vwap") else ""
-    news_line = f"📰 {s.get('news_bias', 'HABER')}: _{s['latest_news'][:85]}_\n" if s.get("latest_news") else ""
+    news_line = ""
+    if s.get("news_verdict") or s.get("latest_news"):
+        nv = s.get("news_verdict", "")
+        nr = s.get("news_reason", "")
+        headline = s.get("latest_news", "")
+        verdict_part = f"{s.get('news_bias', 'HABER')} ({nv})" if nv else s.get("news_bias", "HABER")
+        detail_part = nr or headline
+        news_line = f"📰 *{verdict_part}:* _{detail_part[:95]}_\n"
+        if nr and headline:
+            news_line += f"🗞️ _{headline[:85]}_\n"
     earn_line = "⚠️ *Yakın Bilanço Uyarısı (Otomatik giriş kapalı)*\n" if s.get("earnings_warning") else ""
     ai_block = f"\n🤖 *AI Analizi:*\n{ai_txt}\n" if ai_txt else ""
     return (
@@ -297,6 +312,17 @@ def build_tuyo_check_caption(setup, regime_label="NÖTR"):
     else:
         checks.append("✅ Yakın bilanço riski yok")
 
+    nv = str(setup.get("news_verdict") or "").upper()
+    nr = setup.get("news_reason") or setup.get("latest_news") or ""
+    if setup.get("news_veto") or nv == "UZAK_DUR":
+        checks.append(f"🚨 Haber VETO ({nv or 'UZAK_DUR'}): {nr[:75]}")
+        red_flags += 2
+    elif nv == "AL":
+        checks.append(f"✅ Haber Katalizörü (AL): {nr[:75]}")
+        green_flags += 2
+    else:
+        checks.append("🟡 Hisse haber akışı nötr / teyit bekleniyor")
+
     if red_flags >= 3:
         verdict = "🚨 TUZAK / DİKKAT (Tüyo riskli görünüyor)"
     elif green_flags >= 3 and red_flags == 0:
@@ -315,12 +341,51 @@ def build_tuyo_check_caption(setup, regime_label="NÖTR"):
     )
 
 
-def export_dashboard_json(setups, market_open, market_status, regime, paper_trader_mod=None):
+def _dashboard_out_path():
+    paper_file = os.getenv("PAPER_STATE_FILE", "")
+    default_dir = os.path.dirname(paper_file) if paper_file else os.path.dirname(os.path.abspath(__file__))
+    return os.getenv("DASHBOARD_DATA_FILE", os.path.join(default_dir, "dashboard_data.json"))
+
+
+def _sync_dashboard_paper(paper_trader_mod):
+    """Bekçi döngüsünde stop/TP/kâr kilidi tetiklendiğinde dashboard_data.json'daki portföy bölümünü anında günceller."""
+    if not paper_trader_mod:
+        return
+    try:
+        out_path = _dashboard_out_path()
+        if not os.path.exists(out_path):
+            return
+        with open(out_path, "r", encoding="utf-8") as f:
+            payload = json.load(f)
+        payload["paper"] = paper_trader_mod.get_dashboard()
+        payload["updated_tr"] = datetime.now(TR_TZ).strftime("%d.%m.%Y %H:%M")
+        payload["updated_ts"] = int(time.time())
+        with open(out_path, "w", encoding="utf-8") as f:
+            json.dump(payload, f, ensure_ascii=False)
+        print(f"Bekçi: dashboard_data.json güncellendi ({out_path})")
+    except Exception as e:
+        print(f"Bekçi dashboard sync hata: {e}")
+
+
+def _format_core_etf_line(core_etf):
+    if not core_etf or not core_etf.get("ok"):
+        return ""
+    assets = core_etf.get("assets", {})
+    ranked = core_etf.get("ranked", [])
+    parts = []
+    for sym in ranked:
+        a = assets.get(sym)
+        if not a:
+            continue
+        ic = "🟢" if a.get("eligible_new") else ("🟡" if a.get("eligible_hold") else "🔴")
+        parts.append(f"{sym} {ic} (`+{a['mom_pct']:.1f}%`)" if a["mom_pct"] >= 0 else f"{sym} {ic} (`{a['mom_pct']:.1f}%`)")
+    return f"🛡️ Core ETF Sıralama (SMA150 vs SHY `{core_etf.get('safe_mom_pct', 0):+.1f}%`): " + " · ".join(parts)
+
+
+def export_dashboard_json(setups, market_open, market_status, regime, paper_trader_mod=None, shield=None, core_etf=None):
     """GitHub Pages Mobil Web / Telegram Mini App için canlı dashboard_data.json dosyasını üretir."""
     try:
-        paper_file = os.getenv("PAPER_STATE_FILE", "")
-        default_dir = os.path.dirname(paper_file) if paper_file else os.path.dirname(os.path.abspath(__file__))
-        out_path = os.getenv("DASHBOARD_DATA_FILE", os.path.join(default_dir, "dashboard_data.json"))
+        out_path = _dashboard_out_path()
         radar = server.get_market_radar()
         dash = paper_trader_mod.get_dashboard() if paper_trader_mod else None
 
@@ -352,6 +417,12 @@ def export_dashboard_json(setups, market_open, market_status, regime, paper_trad
                 "options": (s.get("options") or {}).get("summary", ""),
                 "unusual_opt": bool((s.get("options") or {}).get("unusual")),
                 "latest_news": s.get("latest_news", ""),
+                "news_bias": s.get("news_bias", ""),
+                "news_verdict": s.get("news_verdict", ""),
+                "news_reason": s.get("news_reason", ""),
+                "news_strength": s.get("news_strength", 0),
+                "news_veto": bool(s.get("news_veto")),
+                "news_count_72h": int(s.get("news_count_72h", 0) or 0),
                 "summary": s.get("summary", ""),
             })
 
@@ -361,6 +432,8 @@ def export_dashboard_json(setups, market_open, market_status, regime, paper_trad
             "market_open": bool(market_open),
             "market_status": market_status,
             "regime": regime,
+            "entry_shield": shield,
+            "core_etf": core_etf,
             "total_universe": server.LIVE_MOVERS_CACHE.get("total_universe", 0) or len(setups),
             "scanned_count": len(setups),
             "radar": radar,
@@ -397,13 +470,22 @@ def build_low_risk_rockets_message(setups):
     return "\n".join(lines)
 
 
-def build_15min_bulletin(setups, market_open, market_status, regime, paper_summary=None):
+def build_15min_bulletin(setups, market_open, market_status, regime, paper_summary=None, shield=None, core_etf=None):
     tr_now = datetime.now(TR_TZ).strftime("%H:%M")
     total_u = server.LIVE_MOVERS_CACHE.get("total_universe", 0) or len(setups)
     vix_s = f" | VIX: `{regime['vix']}`" if regime.get("vix") else ""
     radar = server.get_market_radar()
     macro = server.get_macro_calendar()
     radar_lines = []
+    core_line = _format_core_etf_line(core_etf)
+    if core_line:
+        radar_lines.append(core_line)
+    if shield is not None:
+        if shield.get("allowed"):
+            radar_lines.append("🛡️ Yeni Alım Kalkanı: `AÇIK` (Oturmuş Ana Seans · Kalite/Trend Teyitli)")
+        else:
+            why = ", ".join(shield.get("reasons") or [])
+            radar_lines.append(f"🛡️ Yeni Alım Kalkanı: `KİLİTLİ` ({why})")
     if macro.get("high_vol_alert"):
         radar_lines.append(f"*{macro['alert_text']}*")
     elif macro.get("next_event"):
@@ -492,7 +574,7 @@ def build_help_message():
         "• `/hesap NVDA 500` — \"Ne Kazandırır?\" net kazanç/kayıp hesaplayıcı (komisyon dahil)\n"
         "• `/dusukrisk` veya `/roket` — Sadece 🟢 Düşük Riskli en iyi 5 Roket hisse\n"
         "• `/durum` — Borsa saati, piyasa rejimi, yükselen/düşen dengesi ve net kâr\n"
-        "• `/sanal` veya `/rapor` — 1500$ sanal portföy + komisyon dökümü\n"
+        "• `/sanal` veya `/rapor` — 1000$ sanal portföy + komisyon dökümü\n"
         "• `/haftalik` — Haftalık performans raporu\n"
         "• `/oneriler` — En iyi 5 Roket hisse önerisi\n"
         "• `/yukselenler` — 4.300+ NASDAQ içinde günün sert yükselenleri\n"
@@ -503,14 +585,31 @@ def build_help_message():
     )
 
 
-def build_status_message(setups, market_status, regime, paper_dash=None):
+def build_status_message(setups, market_status, regime, paper_dash=None, shield=None, core_etf=None):
     tr_now = datetime.now(TR_TZ).strftime("%d.%m.%Y %H:%M")
     total_u = server.LIVE_MOVERS_CACHE.get("total_universe", 0) or len(setups)
     vix_s = f" | VIX `{regime['vix']}`" if regime.get("vix") else ""
+    shield_line = ""
+    if shield is not None:
+        shield_line = (
+            "🛡️ Yeni Alım: `AÇIK`"
+            if shield.get("allowed")
+            else f"🛡️ Yeni Alım: `KİLİTLİ` ({', '.join(shield.get('reasons') or [])})"
+        )
+    core_line = _format_core_etf_line(core_etf)
+    strat_lbl = (paper_dash or {}).get("strategy", "hybrid")
+    strat_txt = {
+        "hybrid": "Hibrit Pro (%65 Core ETF + %35 Hisse/CALL)",
+        "stocks_options": "Hisse + CALL/PUT Opsiyon",
+        "core_etf": "Core ETF",
+        "stocks": "Hisse",
+    }.get(strat_lbl, strat_lbl)
     lines = [
         "📡 *NASDAQ BOT DURUM RAPORU*",
         f"🕒 Son Tarama: `{tr_now} TR` | 🏛️ Borsa: `{market_status}`",
-        f"🌡️ Piyasa Rejimi: *{regime['label']}*{vix_s}",
+        f"🌡️ Piyasa Rejimi: *{regime['label']}*{vix_s} | ⚙️ Mod: `{strat_txt}`",
+        *([shield_line] if shield_line else []),
+        *([core_line] if core_line else []),
         f"🔎 Kapsam: `{total_u:,}` NASDAQ hissesi (`{len(setups)}` derin teknik + VWAP + opsiyon)",
     ]
     if paper_dash:
@@ -555,7 +654,7 @@ def check_price_alerts(state, setups):
     state["alerts"] = remaining
 
 
-def process_telegram_commands(state, setups, market_open, market_status, regime, paper_trader_mod=None):
+def process_telegram_commands(state, setups, market_open, market_status, regime, paper_trader_mod=None, shield=None, core_etf=None):
     """Telegram grubundan veya özelden gelen komutları (getUpdates) okur ve yanıtlar."""
     if not TG_TOKEN:
         return
@@ -609,7 +708,7 @@ def process_telegram_commands(state, setups, market_open, market_status, regime,
             reply = build_help_message()
         elif cmd == "/durum":
             dash = paper_trader_mod.get_dashboard() if paper_trader_mod else None
-            reply = build_status_message(setups, market_status, regime, dash)
+            reply = build_status_message(setups, market_status, regime, dash, shield=shield, core_etf=core_etf)
         elif cmd in ("/sanal", "/rapor", "/portfoy"):
             reply = paper_trader_mod.build_report(weekly=False) if paper_trader_mod else "Sanal portföy kapalı."
         elif cmd in ("/karne", "/rekor", "/performans"):
@@ -633,7 +732,7 @@ def process_telegram_commands(state, setups, market_open, market_status, regime,
         elif cmd == "/haftalik":
             reply = paper_trader_mod.build_report(weekly=True) if paper_trader_mod else "Sanal portföy kapalı."
         elif cmd in ("/oneriler", "/top5", "/sniper"):
-            reply = build_15min_bulletin(setups, market_open, market_status, regime) if setups else "Tarama verisi yok."
+            reply = build_15min_bulletin(setups, market_open, market_status, regime, shield=shield, core_etf=core_etf) if setups else "Tarama verisi yok."
         elif cmd in ("/yukselenler", "/movers", "/firsatlar"):
             reply = build_movers_message(server.get_live_nasdaq_movers(limit=10))
         elif cmd in ("/gap", "/premarket", "/acilis"):
@@ -761,17 +860,24 @@ def watch_loop(deadline, interval_sec=None):
                 print(f"Bekçi: borsa kapalı ({status}), döngü bitti.")
                 break
             st = _pt.load_state()
-            syms = sorted({p["symbol"] for p in st.get("positions", [])} | {p["symbol"] for p in st.get("plans", [])})
-            if not syms:
+            syms = sorted(
+                {p["underlying"] if p.get("is_option") else p["symbol"] for p in st.get("positions", []) if p.get("underlying") or not p.get("is_option")}
+                | {p["symbol"] for p in st.get("plans", [])}
+            )
+            opt_pos = [p for p in st.get("positions", []) if p.get("is_option")]
+            if not syms and not opt_pos:
                 print("Bekçi: izlenecek pozisyon yok, döngü bitti.")
                 break
-            live = server.get_live_prices(syms)
-            if not live:
+            live = server.get_live_prices(syms) if syms else {}
+            opt_quotes = server.get_live_option_prices(opt_pos) if opt_pos else {}
+            if not live and not opt_quotes:
                 print("Bekçi: canlı fiyat alınamadı, bir sonraki turu bekliyor.")
                 continue
             ext = ("PRE-MARKET" in status) or ("AFTER-HOURS" in status)
-            res = _pt.watch_positions(live, notify=send_telegram, extended_hours=ext)
-            print(f"Bekçi: {len(live)}/{len(syms)} fiyat | sonuç: {res}")
+            res = _pt.watch_positions(live, notify=send_telegram, extended_hours=ext, option_quotes=opt_quotes)
+            if res and res.get("saved"):
+                _sync_dashboard_paper(_pt)
+            print(f"Bekçi: {len(live)}/{len(syms)} hisse, {len(opt_quotes)}/{len(opt_pos)} opsiyon | sonuç: {res}")
         except Exception as e:
             print(f"Bekçi hata: {e}")
 
@@ -787,11 +893,18 @@ def main():
     regime = server.get_market_regime()
     print(f"Borsa: {market_status} | Rejim: {regime['label']} (VIX: {regime.get('vix')})")
 
-    # Takip listesi + alarmlardaki hisseleri mutlaka taramaya dahil et
+    # Takip listesi + alarmlar + açık opsiyon dayanak hisselerini mutlaka taramaya dahil et
     extra_syms = list(state.get("watchlist", []))
     for al in state.get("alerts", []):
         if isinstance(al, dict) and al.get("symbol"):
             extra_syms.append(al["symbol"])
+    try:
+        import paper_trader as _pt_pre
+        for _p in _pt_pre.load_state().get("positions", []):
+            if _p.get("is_option") and _p.get("underlying"):
+                extra_syms.append(_p["underlying"])
+    except Exception:
+        pass
 
     print(f"Tarama başlıyor (eşik: {MIN_SCORE}/100, dry_run={DRY_RUN})...")
     setups = server._run_full_market_scan(extra_symbols=extra_syms)
@@ -803,33 +916,85 @@ def main():
     # 1) Fiyat alarmlarını kontrol et
     check_price_alerts(state, setups)
 
-    # 2) Sanal portföy (piyasa saati + rejim ölçeklemesi + gerçekçi komisyonlar)
+    # 2) Sanal portföy (10 yıllık kanıtlı Core ETF Rotasyonu veya Seçici Hisse Motoru + gerçekçi komisyonlar)
     paper_trader_mod = None
     paper_summary = None
-    if os.getenv("PAPER_TRADING", "1") == "1" and setups:
+    radar = server.get_market_radar()
+    macro = server.get_macro_calendar() or {}
+    shield = server.evaluate_entry_shield(regime, market_status, radar=radar, macro=macro)
+    core_etf = server.fetch_core_etf_signals(market_open=market_open)
+    if core_etf and core_etf.get("ok"):
+        print(_format_core_etf_line(core_etf))
+
+    if os.getenv("PAPER_TRADING", "1") == "1":
         import paper_trader as _pt
         paper_trader_mod = _pt
         ext_hrs = ("PRE-MARKET" in market_status) or ("AFTER-HOURS" in market_status)
-        # Elde tutulan hisselerin fiyatını canlı (Pre/After-Hours dahil) fiyatla yenile: stoplar bayat mumla değerlendirilmesin
-        try:
-            _st0 = _pt.load_state()
-            held = sorted({p["symbol"] for p in _st0.get("positions", [])} | {p["symbol"] for p in _st0.get("plans", [])})
-            live_px = server.get_live_prices(held) if (held and market_open) else {}
-            for s_ in setups:
-                if s_["symbol"] in live_px:
-                    s_["price"] = live_px[s_["symbol"]]
-            print(f"Canlı fiyat yenilendi: {len(live_px)}/{len(held)} elde tutulan hisse")
-        except Exception as e:
-            print(f"Canlı fiyat yenileme hatası: {e}")
-        # Pre-Market + Ana Seans + After-Hours açık (Pre/After-Hours canlı 15m prepost fiyatı + %0.30 spread ile!)
-        res = _pt.process_scan(
-            setups,
-            notify=send_telegram,
-            market_open=market_open,
-            regime_scale=regime.get("scale", 1.0),
-            allow_new_entries=(not server.is_friday_entry_blocked()),
-            extended_hours=ext_hrs,
-        )
+        if _pt.PAPER_STRATEGY == "core_etf":
+            entry_session_ok = server.is_entry_window_open()
+            if not entry_session_ok:
+                print(f"Core ETF emir penceresi kapalı [{market_status}] — canlı değerleme & bekçi aktif")
+            res = _pt.process_core_etf_scan(
+                core_etf,
+                notify=send_telegram,
+                market_open=market_open,
+                allow_new_entries=entry_session_ok,
+                extended_hours=ext_hrs,
+            )
+        elif setups:
+            if _pt.PAPER_STRATEGY == "hybrid":
+                entry_session_ok = server.is_entry_window_open()
+                _pt.process_core_etf_scan(
+                    core_etf,
+                    notify=send_telegram,
+                    market_open=market_open,
+                    allow_new_entries=entry_session_ok,
+                    extended_hours=ext_hrs,
+                    alloc_frac=_pt.HYBRID_CORE_FRAC,
+                    record_curve=False,
+                )
+            if not shield["allowed"]:
+                print(f"Taktiksel Long/CALL alım kilitli [{', '.join(shield['reasons'])}] — Core ETF & mevcut stoplar aktif")
+            live_px, opt_quotes = {}, {}
+            try:
+                _st0 = _pt.load_state()
+                held = sorted(
+                    {p["underlying"] if p.get("is_option") else p["symbol"] for p in _st0.get("positions", []) if p.get("underlying") or not p.get("is_option")}
+                    | {p["symbol"] for p in _st0.get("plans", [])}
+                )
+                opt_pos = [p for p in _st0.get("positions", []) if p.get("is_option")]
+                live_px = server.get_live_prices(held) if (held and market_open) else {}
+                opt_quotes = server.get_live_option_prices(opt_pos) if (opt_pos and market_open) else {}
+                present = {s_["symbol"] for s_ in setups}
+                for s_ in setups:
+                    if s_["symbol"] in live_px:
+                        server._reprice_setup_levels(s_, live_px[s_["symbol"]])
+                for hsym, lpx in live_px.items():
+                    if hsym not in present:
+                        setups.append({"symbol": hsym, "short": hsym, "price": lpx, "category": "NASDAQ", "score": 0})
+                print(f"Canlı fiyat yenilendi: {len(live_px)}/{len(held)} hisse | {len(opt_quotes)}/{len(opt_pos)} opsiyon")
+            except Exception as e:
+                print(f"Canlı fiyat yenileme hatası: {e}")
+
+            is_hybrid = (_pt.PAPER_STRATEGY == "hybrid")
+            allow_puts = bool(server.is_entry_window_open() and (not macro.get("high_vol_alert")) and float(regime.get("ndx_chg", 0) or 0) < 1.2)
+            opt_selector = server.select_best_option_contract if _pt.PAPER_STRATEGY in ("hybrid", "stocks_options") else None
+            res = _pt.process_scan(
+                setups,
+                notify=send_telegram,
+                market_open=market_open,
+                regime_scale=regime.get("scale", 1.0),
+                allow_new_entries=shield["allowed"],
+                allow_put_entries=(allow_puts and _pt.ALLOW_PUT_OPTIONS),
+                extended_hours=ext_hrs,
+                option_quotes=opt_quotes,
+                option_selector=opt_selector,
+                max_active_exposure_frac=((1.0 - _pt.HYBRID_CORE_FRAC + 0.02) if is_hybrid else None),
+                max_opt_slots=(1 if is_hybrid else None),
+                max_stk_slots=(1 if is_hybrid else None),
+            )
+        else:
+            res = None
         if res:
             dash = _pt.get_dashboard()
             paper_summary = {
@@ -858,7 +1023,7 @@ def main():
     closed_interval = int(os.getenv("QUIET_INTERVAL_SEC", str(2 * 3600)))
     bulletin_interval = open_interval if market_open else closed_interval
     if setups and (now - float(state.get("top_picks_ts", 0) or 0) >= bulletin_interval):
-        if send_telegram(build_15min_bulletin(setups, market_open, market_status, regime, paper_summary=paper_summary)):
+        if send_telegram(build_15min_bulletin(setups, market_open, market_status, regime, paper_summary=paper_summary, shield=shield, core_etf=core_etf)):
             state["top_picks_ts"] = now
             print("Canlı NASDAQ bülteni gönderildi.")
             # En iyi 1. aday için görsel grafik + AI analizi (2 saatte bir aynı hisse için)
@@ -886,11 +1051,11 @@ def main():
             print(f"Haber paketi gönderildi: {min(len(fresh_news), 5)} haber")
 
     # 6) Telegram komutlarını yanıtla (/help, /durum, /analiz, /tuyo, /karne, /hesap, /ekle, /alarm vb.)
-    process_telegram_commands(state, setups, market_open, market_status, regime, paper_trader_mod=paper_trader_mod)
+    process_telegram_commands(state, setups, market_open, market_status, regime, paper_trader_mod=paper_trader_mod, shield=shield, core_etf=core_etf)
 
     # 7) GitHub Pages Mobil Web / Telegram Mini App için canlı dashboard_data.json üret
     if setups:
-        export_dashboard_json(setups, market_open, market_status, regime, paper_trader_mod=paper_trader_mod)
+        export_dashboard_json(setups, market_open, market_status, regime, paper_trader_mod=paper_trader_mod, shield=shield, core_etf=core_etf)
 
     # Eski kayıtları temizle (3 günden eski), kalıcı anahtarları KORU!
     keep_keys = {"tg_offset", "top_picks_ts", "watchlist", "alerts"}

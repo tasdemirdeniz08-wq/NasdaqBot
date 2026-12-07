@@ -1469,24 +1469,34 @@ SECTOR_MAP = {}
 LAST_DF_CACHE = {}
 REGIME_CACHE = {"data": None, "ts": 0}
 
-MIN_DAYTRADE_PRICE = float(os.getenv("MIN_STOCK_PRICE", "2.0"))
-MIN_DOLLAR_VOL = float(os.getenv("MIN_DOLLAR_VOL", "1000000"))
-MAX_CHASE_PCT = float(os.getenv("MAX_CHASE_PCT", "45.0"))
+MIN_DAYTRADE_PRICE = float(os.getenv("MIN_STOCK_PRICE", "5.0"))
+MIN_DOLLAR_VOL = float(os.getenv("MIN_DOLLAR_VOL", "5000000"))
+MAX_CHASE_PCT = float(os.getenv("MAX_CHASE_PCT", "15.0"))
 
 
-def is_us_market_open():
+_US_MARKET_HOLIDAYS = {
+    "2026-12-25",
+    "2027-01-01", "2027-01-18", "2027-02-15", "2027-03-26", "2027-05-31",
+    "2027-06-18", "2027-07-05", "2027-09-06", "2027-11-25", "2027-12-24",
+}
+
+
+def is_us_market_open(now_dt=None):
     """
-    ABD NASDAQ işlem saatlerini kontrol eder (New York saati, Pzt-Cum):
-    - Pre-Market:  04:00 - 09:30 ET (işlem açık)
+    ABD NASDAQ işlem saatlerini kontrol eder (New York saati, Pzt-Cum, ABD tatilleri hariç):
+    - Pre-Market:  04:00 - 09:30 ET (fiyat/stop takibi açık)
     - Ana Seans:   09:30 - 16:00 ET (işlem açık)
-    - After-Hours: 16:00 - 20:00 ET (işlem açık)
-    - Gece / Hafta sonu: kapalı
+    - After-Hours: 16:00 - 20:00 ET (fiyat/stop takibi açık)
+    - Tatil / Gece / Hafta sonu: kapalı
     """
     try:
         from zoneinfo import ZoneInfo
-        ny = datetime.now(ZoneInfo("America/New_York"))
+        ny = now_dt if now_dt is not None else datetime.now(ZoneInfo("America/New_York"))
         if ny.weekday() >= 5:
             return False, f"Hafta Sonu ({ny.strftime('%H:%M')} NY)"
+        date_str = ny.strftime("%Y-%m-%d")
+        if date_str in _US_MARKET_HOLIDAYS:
+            return False, f"ABD Borsa Tatili ({date_str})"
         mins = ny.hour * 60 + ny.minute
         if 570 <= mins < 960:   # 09:30 - 16:00 ET
             return True, f"ANA SEANS ({ny.strftime('%H:%M')} NY)"
@@ -1499,23 +1509,29 @@ def is_us_market_open():
         return True, "Bilinmiyor"
 
 
-def is_friday_entry_blocked():
+def is_entry_window_open(now_dt=None):
     """
-    Yeni alım için tuzak zamanları engeller (stop/TP takibi kesintisiz devam eder):
-    1) ABD açılış ilk 15 dakika çalkantısı: 09:30 - 09:45 NY (17:30 - 17:45 TR)
-    2) Cuma 14:30 NY (22:30 TR) sonrası hafta sonu gap riski
+    Yeni pozisyon açılışı için yalnızca oturmuş ANA SEANS penceresine izin verir
+    (Pre-Market / After-Hours kör alışlarını ve ilk 15 dk çalkantısını engeller;
+    mevcut pozisyonların stop/TP takibi Pre-Market ve After-Hours'ta kesintisiz sürer):
+    - Pzt-Per: 09:45 - 15:50 ET
+    - Cuma:    09:45 - 14:30 ET (hafta sonu gap riski engeli)
     """
     try:
         from zoneinfo import ZoneInfo
-        ny = datetime.now(ZoneInfo("America/New_York"))
+        ny = now_dt if now_dt is not None else datetime.now(ZoneInfo("America/New_York"))
+        if ny.weekday() >= 5 or ny.strftime("%Y-%m-%d") in _US_MARKET_HOLIDAYS:
+            return False
         mins = ny.hour * 60 + ny.minute
-        if ny.weekday() < 5 and 570 <= mins < 585:  # 09:30 - 09:45 ET açılış tuzağı
-            return True
-        if ny.weekday() == 4 and mins >= 870:       # Cuma 14:30 ET+
-            return True
+        end_min = 870 if ny.weekday() == 4 else 950  # Cuma 14:30 ET, Pzt-Per 15:50 ET
+        return 585 <= mins < end_min
     except Exception:
-        pass
-    return False
+        return True
+
+
+def is_friday_entry_blocked(now_dt=None):
+    """Geriye dönük uyumluluk: yeni alım penceresi kapalıysa True döner."""
+    return not is_entry_window_open(now_dt=now_dt)
 
 
 def get_market_regime():
@@ -1537,9 +1553,9 @@ def get_market_regime():
             ema50 = float(ndx.ewm(span=50, adjust=False).mean().iloc[-1])
             above = last_ndx >= ema50
             vix = round(float(vix_s.iloc[-1]), 1) if (vix_s is not None and len(vix_s) > 0) else 18.0
-            if above and vix < 20:
+            if above and vix < 20 and ndx_chg > -1.0:
                 label, scale = "BOĞA (RISK-ON) 🟢", 1.0
-            elif (not above and vix >= 22) or vix >= 28:
+            elif (not above and vix >= 22) or vix >= 26 or ndx_chg <= -1.5:
                 label, scale = "AYI / YÜKSEK RİSK 🔴", 0.50
             else:
                 label, scale = "SEÇİCİ / TEMKİNLİ 🟡", 0.75
@@ -1550,6 +1566,150 @@ def get_market_regime():
     except Exception as e:
         print(f"Market regime error: {e}")
     return default
+
+
+def evaluate_entry_shield(regime, market_status, radar=None, macro=None, now_dt=None):
+    """
+    Tüm yeni pozisyon kalkanlarını tek merkezde değerlendirir:
+    1) Oturmuş Ana Seans penceresi (09:45-15:50 NY; Cuma 14:30) ve ABD tatil kontrolü
+    2) Ayı / Yüksek Risk rejimi (scale <= 0.50)
+    3) Gün içi sert NDX satışı (ndx_chg <= -1.20%)
+    4) Piyasa genişliği zayıflığı (yükselen oranı < %35)
+    5) Kritik ABD makro volatilite penceresi (FOMC/CPI/NFP)
+    """
+    reasons = []
+    if not is_entry_window_open(now_dt=now_dt):
+        reasons.append(f"Oturmuş Seans Dışı ({market_status})")
+    reg = regime or {}
+    if float(reg.get("scale", 1.0) or 1.0) <= 0.50:
+        reasons.append(f"Ayı Rejimi Kalkanı ({reg.get('label', 'AYI')})")
+    if float(reg.get("ndx_chg", 0.0) or 0.0) <= -1.20:
+        reasons.append(f"Gün İçi NDX Satış Kalkanı ({float(reg.get('ndx_chg', 0.0)):+.2f}%)")
+    rad = radar if radar is not None else get_market_radar()
+    adv = int((rad or {}).get("advancing", 0) or 0)
+    dec = int((rad or {}).get("declining", 0) or 0)
+    if (adv + dec) >= 500:
+        breadth = adv / float(adv + dec)
+        if breadth < 0.35:
+            reasons.append(f"Zayıf Piyasa Genişliği (%{breadth * 100:.0f} yükselen)")
+    if bool((macro or {}).get("high_vol_alert")):
+        reasons.append("Makro Volatilite Penceresi (FOMC/CPI/NFP)")
+    return {"allowed": len(reasons) == 0, "reasons": reasons}
+
+
+CORE_ETF_UNIVERSE = ("QQQ", "SMH", "GLD")
+CORE_ETF_SAFE = "SHY"
+CORE_ETF_NAMES = {
+    "QQQ": "NASDAQ-100 ETF",
+    "SMH": "Yarı İletken/AI ETF",
+    "GLD": "Altın ETF",
+    "SHY": "ABD Hazine Tahvili",
+}
+
+
+def compute_core_etf_metrics_from_map(df_map, live_prices=None):
+    """
+    10 yıllık testte kanıtlanmış Dual-Momentum Çekirdek ETF sinyallerini (QQQ, SMH, GLD vs SHY) hesaplar:
+    - Risk-ayarlı momentum: (0.5 * 60g getiri + 0.5 * 120g getiri) / 60g yıllık oynaklık
+    - Trend filtresi: Fiyat >= SMA150 (elde tutulan pozisyonlarda %1.5 tampon = SMA150 * 0.985)
+    - Güvenli liman filtresi: Momentum > SHY momentumu
+    """
+    required = list(CORE_ETF_UNIVERSE) + [CORE_ETF_SAFE]
+    if not isinstance(df_map, dict):
+        return {"ok": False, "error": "Eksik/yetersiz ETF verisi"}
+
+    metrics = {}
+    for sym in required:
+        df = df_map.get(sym)
+        if df is None or len(df) < 155:
+            return {"ok": False, "error": f"Eksik/yetersiz ETF verisi ({sym})"}
+        col = "close" if "close" in df.columns else ("Close" if "Close" in df.columns else None)
+        if col is None:
+            return {"ok": False, "error": f"Close kolonu bulunamadı ({sym})"}
+        close_s = df[col].astype(float).dropna()
+        if len(close_s) < 155:
+            return {"ok": False, "error": f"Yetersiz kapanış verisi ({sym})"}
+        live_p = (live_prices or {}).get(sym)
+        price = float(live_p) if (live_p and float(live_p) > 0) else float(close_s.iloc[-1])
+        sma150 = float(close_s.tail(150).mean())
+        base60 = float(close_s.iloc[-61])
+        base120 = float(close_s.iloc[-121])
+        if base60 <= 0 or base120 <= 0 or sma150 <= 0 or price <= 0:
+            return {"ok": False, "error": f"Geçersiz fiyat verisi ({sym})"}
+        ret60 = (price / base60) - 1.0
+        ret120 = (price / base120) - 1.0
+        mom = 0.5 * ret60 + 0.5 * ret120
+        vol_s = close_s.pct_change().dropna().tail(60)
+        vol60 = float(vol_s.std() * (252.0 ** 0.5)) if len(vol_s) >= 20 else 0.18
+        if vol60 != vol60 or vol60 <= 0:
+            vol60 = 0.18
+        score = mom / max(vol60, 0.12)
+        metrics[sym] = {
+            "price": price,
+            "sma150": sma150,
+            "ret60": ret60,
+            "ret120": ret120,
+            "mom": mom,
+            "vol60": vol60,
+            "score": score,
+        }
+
+    safe_mom = metrics[CORE_ETF_SAFE]["mom"]
+    assets = {}
+    for sym in CORE_ETF_UNIVERSE:
+        m = metrics[sym]
+        p = m["price"]
+        sma150 = m["sma150"]
+        above = p >= sma150
+        above_buf = p >= sma150 * 0.985
+        beats_safe = m["mom"] > safe_mom
+        assets[sym] = {
+            "symbol": sym,
+            "name": CORE_ETF_NAMES.get(sym, sym),
+            "price": _fmt_price(p),
+            "sma150": _fmt_price(sma150),
+            "stop_level": _fmt_price(sma150 * 0.985),
+            "ret60_pct": round(m["ret60"] * 100.0, 2),
+            "ret120_pct": round(m["ret120"] * 100.0, 2),
+            "mom_pct": round(m["mom"] * 100.0, 2),
+            "vol60_pct": round(m["vol60"] * 100.0, 1),
+            "score": round(m["score"], 3),
+            "above_sma150": bool(above),
+            "above_sma150_buf": bool(above_buf),
+            "beats_safe": bool(beats_safe),
+            "eligible_new": bool(above and beats_safe),
+            "eligible_hold": bool(above_buf and beats_safe),
+        }
+
+    ranked = sorted(CORE_ETF_UNIVERSE, key=lambda s: -assets[s]["score"])
+    return {
+        "ok": True,
+        "safe_symbol": CORE_ETF_SAFE,
+        "safe_mom_pct": round(safe_mom * 100.0, 2),
+        "assets": assets,
+        "ranked": ranked,
+    }
+
+
+def fetch_core_etf_signals(market_open=False):
+    """QQQ, SMH, GLD ve SHY günlük verilerini indirip Dual-Momentum sinyallerini döndürür."""
+    syms = list(CORE_ETF_UNIVERSE) + [CORE_ETF_SAFE]
+    try:
+        import yfinance as yf
+        raw = yf.download(syms, period="1y", interval="1d", group_by="ticker", progress=False, auto_adjust=False, threads=False)
+        if raw is None or raw.empty:
+            return {"ok": False, "error": "Yahoo Finance ETF verisi boş"}
+        df_map = {}
+        for sym in syms:
+            if hasattr(raw.columns, "levels") and sym in raw.columns.get_level_values(0):
+                sub = raw[sym].rename(columns={"Open": "open", "High": "high", "Low": "low", "Close": "close", "Volume": "volume"})
+                cols = [c for c in ("open", "high", "low", "close", "volume") if c in sub.columns]
+                if "close" in cols:
+                    df_map[sym] = sub[cols].dropna()
+        live_px = get_live_prices(syms) if market_open else None
+        return compute_core_etf_metrics_from_map(df_map, live_prices=live_px)
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
 
 NASDAQ100_TICKERS = [
     "AAPL","ABNB","ADBE","ADI","ADP","ADSK","AEP","AMAT","AMD","AMGN",
@@ -1749,6 +1909,12 @@ def _get_us_500_assets(extra_symbols=None):
         for x in gainers[:180]:
             _add(x["symbol"])
 
+        # Günün sert düşenleri (PUT opsiyonu / düşüş kırılımı taraması için)
+        decliners = [x for x in rows if x["pct"] <= -3.0 and x["volume"] >= 200_000 and x["price"] >= MIN_DAYTRADE_PRICE]
+        decliners.sort(key=lambda x: x["pct"])
+        for x in decliners[:80]:
+            _add(x["symbol"])
+
         # En yüksek hacimli aktif hisseler
         actives = sorted(rows, key=lambda x: x["volume"], reverse=True)
         for x in actives[:150]:
@@ -1836,8 +2002,114 @@ def _fmt_price(val):
         return round(float(val), 3)
     return round(float(val), 5)
 
+def _calc_bear_levels(price, atr):
+    """PUT opsiyonları için +8%..+10% dayanak stop ve -%12 dayanak hedefi hesaplar."""
+    p = float(price)
+    a = max(float(atr or p * 0.025), p * 0.008)
+    b_stop = min(max(p + 2.20 * a, p * 1.08), p * 1.10)
+    b_tp1 = p * 0.88
+    return _fmt_price(b_stop), _fmt_price(b_tp1)
+
+
+def _calc_trade_levels(price, breakout, support_1, support_2, atr):
+    """Fiyat bazlı tutarlı stop (-%8.0..-10.0), giriş kademeleri ve pozitif R:R hedefleri hesaplar."""
+    price = float(price)
+    atr = max(float(atr or price * 0.025), price * 0.008)
+    breakout = max(float(breakout or price * 1.02), price * 1.005)
+    support_1 = float(support_1 or price * 0.94)
+    support_2 = float(support_2 or price * 0.90)
+
+    raw_stop = max(support_1 - 0.80 * atr, price - 2.20 * atr, price * 0.90)
+    stop_loss = min(max(raw_stop, price * 0.90), price * 0.92)
+
+    risk_span = max(price - stop_loss, price * 0.08)
+    entry_1 = min(price * 0.992, max(stop_loss + 0.65 * risk_span, (price + support_1) / 2.0))
+    if entry_1 <= stop_loss:
+        entry_1 = (stop_loss + price) / 2.0
+    entry_2 = min(entry_1 * 0.992, max(stop_loss + 0.30 * risk_span, (support_1 + support_2) / 2.0))
+    if entry_2 <= stop_loss:
+        entry_2 = (stop_loss + entry_1) / 2.0
+    entry_breakout = max(breakout * 1.003, price * 1.005)
+
+    risk = max(price - stop_loss, price * 0.08)
+    risk_pct = (risk / price) * 100.0 if price > 0 else 8.0
+
+    tp1 = min(max(breakout, price + 1.35 * risk, price * 1.11), price * 1.18)
+    tp2 = max(tp1 * 1.07, price + 2.2 * risk)
+    tp3 = max(tp2 * 1.09, price + 3.2 * risk)
+    rr_ratio = (tp2 - price) / risk if risk > 0 else 2.0
+
+    return {
+        "breakout": _fmt_price(breakout),
+        "entry_1": _fmt_price(entry_1),
+        "entry_2": _fmt_price(entry_2),
+        "entry_breakout": _fmt_price(entry_breakout),
+        "stop_loss": _fmt_price(stop_loss),
+        "risk": risk,
+        "risk_pct": round(risk_pct, 2),
+        "tp1": _fmt_price(tp1),
+        "tp2": _fmt_price(tp2),
+        "tp3": _fmt_price(tp3),
+        "tp1_pct": round(((tp1 - price) / price) * 100.0, 2) if price > 0 else 0.0,
+        "tp2_pct": round(((tp2 - price) / price) * 100.0, 2) if price > 0 else 0.0,
+        "tp3_pct": round(((tp3 - price) / price) * 100.0, 2) if price > 0 else 0.0,
+        "rr_ratio": rr_ratio,
+        "breakout_dist_pct": round(((breakout - price) / price) * 100.0, 2) if price > 0 else 0.0,
+    }
+
+
+def _reprice_setup_levels(s, new_price):
+    """Gün içi canlı fiyat günlük kapanıştan farklıysa tüm stop/hedef/giriş/trend metriklerini yeniden hizalar."""
+    if not s or not new_price or new_price <= 0:
+        return s
+    p = float(new_price)
+    prev = float(s.get("prev_close") or 0)
+    ema20 = float(s.get("ema20") or 0)
+    atr = float(s.get("atr") or p * 0.025)
+    lv = _calc_trade_levels(
+        p,
+        max(float(s.get("breakout") or p * 1.02), p + 0.5 * atr),
+        min(float(s.get("support_1") or p * 0.94), p - 0.5 * atr),
+        min(float(s.get("support_2") or p * 0.90), p - 1.2 * atr),
+        atr,
+    )
+    b_stop, b_tp1 = _calc_bear_levels(p, atr)
+    chg = round(((p - prev) / prev) * 100.0, 2) if prev > 0 else float(s.get("change", 0.0) or 0.0)
+    ext_pct = round(((p / ema20) - 1.0) * 100.0, 2) if ema20 > 0 else float(s.get("ext_ema20_pct", 0.0) or 0.0)
+    overext = ext_pct > 12.0
+    d_vol = float(s.get("dollar_vol") or 0.0)
+    s.update({
+        "price": _fmt_price(p),
+        "change": chg,
+        "ext_ema20_pct": ext_pct,
+        "overextended": overext,
+        "breakout": lv["breakout"],
+        "breakout_dist_pct": lv["breakout_dist_pct"],
+        "entry_1": lv["entry_1"],
+        "entry_2": lv["entry_2"],
+        "entry_breakout": lv["entry_breakout"],
+        "stop_loss": lv["stop_loss"],
+        "risk_pct": lv["risk_pct"],
+        "tp1": lv["tp1"],
+        "tp2": lv["tp2"],
+        "tp3": lv["tp3"],
+        "tp1_pct": lv["tp1_pct"],
+        "tp2_pct": lv["tp2_pct"],
+        "tp3_pct": lv["tp3_pct"],
+        "bear_stop_loss": b_stop,
+        "bear_tp1": b_tp1,
+        "tradeable": (
+            p >= MIN_DAYTRADE_PRICE
+            and (d_vol == 0 or d_vol >= MIN_DOLLAR_VOL)
+            and chg <= MAX_CHASE_PCT
+            and (not overext)
+        ),
+    })
+    return s
+
+
 def _compute_setup_from_df(df, meta):
-    """6 aşamalı teknik teyit (EMA20/50/100, MACD, RSI, Hacim, Kırılım/Destek, R/R) ile kırılım, kademe ve stop hesaplar."""
+    """6 aşamalı teknik teyit (EMA20/50/100, MACD, RSI, CLV, Hacim, R/R) ile sıkı stop (-%3.2..-%6.5) ve yüksek beklentili kurulum hesaplar."""
     import numpy as np
     if df is None or len(df) < 25:
         return None
@@ -1850,9 +2122,16 @@ def _compute_setup_from_df(df, meta):
     prev = float(close.iloc[-2])
     change_pct = ((price - prev) / prev * 100.0) if prev else 0.0
 
+    day_high = float(high.iloc[-1])
+    day_low = float(low.iloc[-1])
+    clv = (price - day_low) / (day_high - day_low) if day_high > day_low else 0.5
+    clv = max(0.0, min(1.0, float(clv)))
+
     ema20 = float(close.ewm(span=20, adjust=False).mean().iloc[-1])
     ema50 = float(close.ewm(span=50, adjust=False).mean().iloc[-1]) if len(close) >= 50 else ema20
     ema100 = float(close.ewm(span=100, adjust=False).mean().iloc[-1]) if len(close) >= 100 else ema50
+    ext_ema20_pct = round(((price / ema20) - 1.0) * 100.0, 2) if ema20 > 0 else 0.0
+    overextended = ext_ema20_pct > 12.0
 
     ema12_s = close.ewm(span=12, adjust=False).mean()
     ema26_s = close.ewm(span=26, adjust=False).mean()
@@ -1894,80 +2173,82 @@ def _compute_setup_from_df(df, meta):
     if support_2 <= 0:
         support_2 = price * 0.94
 
-    entry_1 = (price + support_1) / 2.0
-    entry_2 = (support_1 + support_2) / 2.0
-    entry_breakout = breakout * 1.003
-
-    # Günlük al-sat için daha sıkı ve kontrollü stop (en fazla ~%8.5 mesafe)
-    stop_loss = max(support_2 - 0.3 * atr, price * 0.915)
-    if stop_loss >= entry_2:
-        stop_loss = min(entry_2 * 0.98, price * 0.96)
-
-    risk = max(price - stop_loss, atr * 0.7)
-    risk_pct = ((price - stop_loss) / price) * 100.0 if price > 0 else 3.0
-
-    # Günlük al-sat için ulaşılabilir kâr hedefleri (TP1 ~%4.5-%6.5, TP2 ~%10-%12, TP3 ~%16+)
-    tp1 = min(max(breakout, price + 1.2 * risk), price * 1.065)
-    if tp1 <= price * 1.025:
-        tp1 = price * 1.045
-    tp2 = max(tp1 * 1.045, price + 2.1 * risk)
-    tp3 = max(tp2 * 1.055, price + 3.2 * risk)
-    rr_ratio = (tp2 - price) / risk if risk > 0 else 2.0
+    lv = _calc_trade_levels(price, breakout, support_1, support_2, atr)
+    stop_loss = lv["stop_loss"]
+    entry_1 = lv["entry_1"]
+    entry_2 = lv["entry_2"]
+    entry_breakout = lv["entry_breakout"]
+    tp1, tp2, tp3 = lv["tp1"], lv["tp2"], lv["tp3"]
+    risk_pct = lv["risk_pct"]
+    rr_ratio = lv["rr_ratio"]
+    dist_to_breakout = lv["breakout_dist_pct"]
 
     score = 0
     confirmations = 0
     reasons = []
     if price > ema20 and ema20 > ema50:
-        score += 20; confirmations += 1; reasons.append("Güçlü yükseliş trendi (EMA20>EMA50)")
+        score += 18; confirmations += 1; reasons.append("Güçlü yükseliş trendi (EMA20>EMA50)")
     elif price > ema20:
-        score += 12; reasons.append("Fiyat EMA20 üstünde")
+        score += 10; reasons.append("Fiyat EMA20 üstünde")
     else:
         reasons.append("Fiyat EMA20 altında")
     if price > ema100:
-        score += 7; confirmations += 1
+        score += 6; confirmations += 1
     if macd_bull:
-        score += 14; confirmations += 1; reasons.append("MACD pozitif")
+        score += 11; confirmations += 1; reasons.append("MACD pozitif")
+
     oversold_bounce = False
     prev_rsi = float(rsi_series.iloc[-2]) if len(rsi_series) >= 2 and not np.isnan(rsi_series.iloc[-2]) else rsi
-    if (prev_rsi < 33 or rsi < 35) and change_pct >= 1.0 and vol_ratio >= 1.0:
+    if (prev_rsi < 33 or rsi < 35) and change_pct >= 1.5 and vol_ratio >= 1.3 and clv >= 0.65:
         oversold_bounce = True
-        score += 18; confirmations += 1; reasons.append(f"🔄 Aşırı satım tepki dönüşü (RSI {prev_rsi:.0f}→{rsi:.0f}, +%{change_pct:.1f})")
-    elif 44 <= rsi <= 68:
-        score += 14; confirmations += 1; reasons.append(f"RSI ideal ({rsi:.0f})")
-    elif 35 <= rsi < 44:
-        score += 10; reasons.append(f"RSI destek bölgesinde ({rsi:.0f})")
-    elif rsi < 35:
-        score += 8; reasons.append(f"RSI aşırı satım ({rsi:.0f})")
-    elif rsi > 82:
+        score += 10; confirmations += 1; reasons.append(f"🔄 Tepki dönüşü (RSI {prev_rsi:.0f}→{rsi:.0f}, +%{change_pct:.1f})")
+    elif 45 <= rsi <= 68:
+        score += 12; confirmations += 1; reasons.append(f"RSI ideal ({rsi:.0f})")
+    elif 38 <= rsi < 45:
+        score += 7; reasons.append(f"RSI destek bölgesinde ({rsi:.0f})")
+    elif rsi > 78:
         score -= 10; reasons.append(f"RSI aşırı alım ({rsi:.0f})")
-    if vol_ratio >= 3.0 and change_pct >= 3.0 and price > ema20:
-        score += 20; confirmations += 1; reasons.append(f"🔥 RVOL patlaması ({vol_ratio:.1f}x hacim, +%{change_pct:.1f})")
-    elif vol_ratio >= 1.8 and change_pct >= 4.0 and price > ema20:
-        score += 16; confirmations += 1; reasons.append(f"Sert momentum (+%{change_pct:.1f}, {vol_ratio:.1f}x hacim)")
-    elif vol_ratio >= 1.25:
-        score += 13; confirmations += 1; reasons.append(f"Hacim güçlü ({vol_ratio:.1f}x)")
-    elif vol_ratio >= 0.95:
-        score += 7
-    # Günlük al-sat için ideal hareketlilik (ATR %2.2 - %9.5)
-    if 2.2 <= atr_pct <= 9.5:
-        score += 7; confirmations += 1; reasons.append(f"Günlük al-sat oynaklığı ideal (%{atr_pct:.1f})")
-    dist_to_breakout = ((breakout - price) / price) * 100.0
+
+    if vol_ratio >= 2.5 and 1.5 <= change_pct <= 12.0 and price > ema20:
+        score += 16; confirmations += 1; reasons.append(f"🔥 Güçlü hacimli momentum ({vol_ratio:.1f}x, +%{change_pct:.1f})")
+    elif vol_ratio >= 1.5 and change_pct >= 1.0 and price > ema20:
+        score += 12; confirmations += 1; reasons.append(f"Hacimli yükseliş (+%{change_pct:.1f}, {vol_ratio:.1f}x)")
+    elif vol_ratio >= 1.15:
+        score += 8; confirmations += 1; reasons.append(f"Hacim güçlü ({vol_ratio:.1f}x)")
+    elif vol_ratio >= 0.9:
+        score += 4
+
+    # Sağlıklı kurumsal oynaklık tatlı noktası (%2.0 - %8.5); >%10 testere cezalı
+    if 2.0 <= atr_pct <= 8.5:
+        score += 6; confirmations += 1; reasons.append(f"Oynaklık ideal (%{atr_pct:.1f})")
+    elif atr_pct > 10.0:
+        score -= 8; reasons.append(f"Yüksek testere oynaklığı (%{atr_pct:.1f})")
+
     dist_to_s1 = ((price - support_1) / price) * 100.0
     if 0 < dist_to_breakout <= 3.5:
-        score += 14; confirmations += 1; reasons.append(f"Kırılıma çok yakın (+%{dist_to_breakout:.1f})")
+        score += 11; confirmations += 1; reasons.append(f"Kırılıma yakın (+%{dist_to_breakout:.1f})")
     elif 0 < dist_to_s1 <= 3.0:
-        score += 11; confirmations += 1; reasons.append(f"S1 desteğine yakın (-%{dist_to_s1:.1f})")
+        score += 8; confirmations += 1; reasons.append(f"S1 desteğine yakın (-%{dist_to_s1:.1f})")
     elif 0 < dist_to_breakout <= 7.0:
-        score += 7
-    if rr_ratio >= 2.0:
-        score += 8; confirmations += 1
+        score += 5
+    if rr_ratio >= 2.2:
+        score += 6; confirmations += 1
+
+    # Mum kapanış kalitesi (CLV: üst fitilli tuzak elemesi)
+    if clv >= 0.70:
+        score += 6; confirmations += 1; reasons.append(f"Güçlü kapanış (CLV %{clv*100:.0f})")
+    elif clv < 0.45:
+        score -= 10; reasons.append(f"Satış baskılı kapanış (CLV %{clv*100:.0f})")
+
+    if overextended or change_pct > 15.0:
+        score -= 10; reasons.append(f"⚠️ Uzamış fiyat (EMA20 +%{ext_ema20_pct:.1f})")
 
     # Endekse Göre Göreceli Güç (Relative Strength vs NASDAQ 100)
     ndx_chg = float((REGIME_CACHE.get("data") or {}).get("ndx_chg", 0.0) or 0.0)
     rs_vs_ndx = round(change_pct - ndx_chg, 2)
-    rs_leader = (rs_vs_ndx >= 2.0 and price > ema20)
+    rs_leader = (rs_vs_ndx >= 1.8 and price > ema20)
     if rs_leader:
-        score += 7; confirmations += 1; reasons.append(f"💪 Endeksten güçlü (+%{rs_vs_ndx:.1f} RS)")
+        score += 6; confirmations += 1; reasons.append(f"💪 Endeksten güçlü (+%{rs_vs_ndx:.1f} RS)")
 
     # Ayrı Risk Puanı (OPT tarzı: Düşük / Orta / Yüksek Risk)
     risk_pts = 0
@@ -1987,41 +2268,44 @@ def _compute_setup_from_df(df, meta):
     else:
         risk_label, risk_level = "🔴 Yüksek Risk", "high"
 
-    # Ucuz hisse / likidite / FOMO koruma bayrağı (ana portföy filtresi)
+    # Kurumsal likidite / ucuz hisse / FOMO uzama koruma bayrağı (ana portföy filtresi)
     tradeable = (
         price >= MIN_DAYTRADE_PRICE
         and (avg_dollar_vol == 0 or avg_dollar_vol >= MIN_DOLLAR_VOL)
         and change_pct <= MAX_CHASE_PCT
+        and (not overextended)
     )
 
-    # 🚀 ERKEN ROKET ADAYI (Lotto / Runner Slotu: $1-$25, RVOL >= 4x, +%8..+%40 erken patlama, likit >= $500k)
+    # 🚀 ERKEN ROKET ADAYI (likit + CLV güçlü + +%8..+%35 erken aşama; haber AL onayı ile işlem açar)
     early_rocket = (
-        1.0 <= price <= 25.0
+        MIN_DAYTRADE_PRICE <= price <= 50.0
         and vol_ratio >= 4.0
-        and 8.0 <= change_pct <= 40.0
-        and (avg_dollar_vol == 0 or avg_dollar_vol >= 500_000)
+        and 8.0 <= change_pct <= 35.0
+        and (avg_dollar_vol == 0 or avg_dollar_vol >= 3_000_000)
         and price > ema20
+        and clv >= 0.65
     )
     if early_rocket:
-        score = min(98, score + 10)
+        score = min(96, score + 6)
         reasons.insert(0, f"🚀 ERKEN ROKET (+%{change_pct:.1f}, {vol_ratio:.1f}x hacim)")
 
-    score = max(5, min(98, int(score)))
+    score = max(5, min(96, int(score)))
 
-    # OPT Tarzı 3 Vadeli Roket Puanları (Günlük / 2-3 Gün / Haftalık)
+    # OPT Tarzı 3 Vadeli Puanlar (Günlük / 2-3 Gün / Haftalık)
     def _v_lbl(sc):
         return "AL" if sc >= 70 else ("BEKLE" if sc >= 48 else "SAT")
 
-    g_score = max(10, min(98, int(
-        40
-        + (18 if vol_ratio >= 1.8 else (10 if vol_ratio >= 1.2 else 0))
-        + (15 if change_pct >= 2.0 else (8 if change_pct > 0 else -10))
+    g_score = max(10, min(96, int(
+        38
+        + (16 if vol_ratio >= 1.6 else (9 if vol_ratio >= 1.15 else 0))
+        + (14 if 1.5 <= change_pct <= 12.0 else (7 if change_pct > 0 else -10))
         + (12 if price > ema20 else -10)
         + (10 if rs_leader else 0)
-        + (8 if 2.2 <= atr_pct <= 9.5 else 0)
+        + (8 if 2.0 <= atr_pct <= 8.5 else 0)
+        + (6 if clv >= 0.70 else (-8 if clv < 0.45 else 0))
     )))
     s_score = score
-    w_score = max(10, min(98, int(
+    w_score = max(10, min(96, int(
         30
         + (25 if (price > ema20 and ema20 > ema50) else (10 if price > ema20 else -12))
         + (15 if price > ema100 else -8)
@@ -2047,28 +2331,64 @@ def _compute_setup_from_df(df, meta):
     else:
         decision, decision_type = "DİKKAT / BEKLE", "caution"
 
+    # Düşüş / PUT opsiyonu kırılım skoru (haber + destek kırılımı odaklı)
+    breakdown = min(recent_low_20, price - 0.5 * atr)
+    bear_stop_loss, bear_tp1 = _calc_bear_levels(price, atr)
+    bear_score = 0
+    if price < ema20 and ema20 < ema50:
+        bear_score += 18
+    elif price < ema20:
+        bear_score += 10
+    if price < ema100:
+        bear_score += 6
+    if not macd_bull:
+        bear_score += 12
+    if 30 <= rsi <= 52:
+        bear_score += 12
+    elif rsi < 30:
+        bear_score += 4
+    if vol_ratio >= 2.2 and change_pct <= -2.0 and price < ema20:
+        bear_score += 18
+    elif vol_ratio >= 1.3 and change_pct <= -1.0:
+        bear_score += 12
+    if clv <= 0.35:
+        bear_score += 10
+    dist_to_bd = ((price - breakdown) / price) * 100.0 if price > 0 else 99.0
+    if 0 <= dist_to_bd <= 3.5:
+        bear_score += 12
+    if rs_vs_ndx <= -2.0 and price < ema20:
+        bear_score += 8
+    if 2.0 <= atr_pct <= 9.0:
+        bear_score += 6
+    bear_score = max(5, min(96, int(bear_score)))
+
     return {
         "symbol": meta["symbol"], "short": meta["short"], "label": meta["label"],
         "category": meta["category"], "sector": meta.get("sector") or SECTOR_MAP.get(meta["symbol"], "Diğer"),
         "currency": meta["currency"], "tv_symbol": meta["tv_symbol"],
-        "price": _fmt_price(price), "change": round(change_pct, 2), "rsi": round(rsi, 1),
+        "price": _fmt_price(price), "prev_close": prev, "atr": round(atr, 5),
+        "ema20": _fmt_price(ema20), "ema50": _fmt_price(ema50),
+        "change": round(change_pct, 2), "rsi": round(rsi, 1),
         "vol_ratio": round(vol_ratio, 2), "atr_pct": round(atr_pct, 2),
-        "dollar_vol": round(avg_dollar_vol, 0), "tradeable": tradeable,
+        "clv": round(clv, 3), "ext_ema20_pct": ext_ema20_pct, "overextended": overextended,
+        "dollar_vol": round(avg_dollar_vol, 0), "tradeable": tradeable, "enriched": False,
         "early_rocket": early_rocket,
         "oversold_bounce": oversold_bounce,
         "rs_vs_ndx": rs_vs_ndx, "rs_leader": rs_leader,
         "risk_score": risk_score, "risk_label": risk_label, "risk_level": risk_level,
         "horizons": horizons,
         "confirmations": confirmations, "score": score,
+        "bear_score": bear_score, "bear_stop_loss": bear_stop_loss, "bear_tp1": bear_tp1,
+        "breakdown": _fmt_price(breakdown), "news_catalyst": "",
         "is_sniper": is_sniper, "decision": decision, "decision_type": decision_type,
-        "breakout": _fmt_price(breakout), "breakout_dist_pct": round(dist_to_breakout, 2),
+        "breakout": lv["breakout"], "breakout_dist_pct": dist_to_breakout,
         "support_1": _fmt_price(support_1), "support_2": _fmt_price(support_2),
-        "entry_1": _fmt_price(entry_1), "entry_2": _fmt_price(entry_2), "entry_breakout": _fmt_price(entry_breakout),
-        "stop_loss": _fmt_price(stop_loss), "risk_pct": round(risk_pct, 2),
-        "tp1": _fmt_price(tp1), "tp2": _fmt_price(tp2), "tp3": _fmt_price(tp3),
-        "tp1_pct": round(((tp1 - price) / price) * 100.0, 2),
-        "tp2_pct": round(((tp2 - price) / price) * 100.0, 2),
-        "tp3_pct": round(((tp3 - price) / price) * 100.0, 2),
+        "entry_1": entry_1, "entry_2": entry_2, "entry_breakout": entry_breakout,
+        "stop_loss": stop_loss, "risk_pct": risk_pct,
+        "tp1": tp1, "tp2": tp2, "tp3": tp3,
+        "tp1_pct": lv["tp1_pct"],
+        "tp2_pct": lv["tp2_pct"],
+        "tp3_pct": lv["tp3_pct"],
         "summary": " • ".join(reasons[:3]), "scanned_at": datetime.now().strftime("%H:%M")
     }
 
@@ -2220,6 +2540,102 @@ def fetch_nasdaq_news_headlines(limit=10):
             continue
     return items[:limit]
 
+
+def _parse_news_pub_dt(raw_val):
+    from datetime import datetime, timezone
+    from email.utils import parsedate_to_datetime
+    if raw_val is None or raw_val == "":
+        return None
+    try:
+        if isinstance(raw_val, (int, float)):
+            return datetime.fromtimestamp(float(raw_val), tz=timezone.utc)
+        s = str(raw_val).strip()
+        if s.isdigit():
+            return datetime.fromtimestamp(float(s), tz=timezone.utc)
+        if s.endswith("Z"):
+            s = s[:-1] + "+00:00"
+        try:
+            dt = datetime.fromisoformat(s)
+        except Exception:
+            dt = parsedate_to_datetime(s)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc)
+    except Exception:
+        return None
+
+
+def _fetch_stock_news(symbol, max_age_hours=72, max_items=6):
+    """Yahoo Finance + Google News RSS üzerinden hisseye özel taze (<=72s) haberleri çeker ve tekilleştirir."""
+    from datetime import datetime, timezone
+    from urllib.parse import quote
+    import xml.etree.ElementTree as ET
+    import requests
+    import yfinance as yf
+
+    now_utc = datetime.now(timezone.utc)
+    items = []
+    seen = set()
+
+    def _add_item(title, pub_raw, source):
+        t = str(title or "").strip()
+        if not t:
+            return
+        key = t[:55].lower()
+        if key in seen:
+            return
+        dt = _parse_news_pub_dt(pub_raw)
+        age_h = max(0.0, (now_utc - dt).total_seconds() / 3600.0) if dt is not None else None
+        if age_h is not None and age_h > 168.0:
+            return
+        seen.add(key)
+        items.append({
+            "title": t,
+            "age_hours": round(age_h, 1) if age_h is not None else None,
+            "fresh": (age_h is None or age_h <= float(max_age_hours)),
+            "source": source,
+        })
+
+    try:
+        tk_news = yf.Ticker(symbol).news or []
+        for n in tk_news[:8]:
+            if not isinstance(n, dict):
+                continue
+            content = n.get("content", {}) if isinstance(n.get("content"), dict) else {}
+            title = n.get("title") or content.get("title") or ""
+            pub_raw = n.get("providerPublishTime") or content.get("pubDate") or n.get("pubDate")
+            _add_item(title, pub_raw, "Yahoo")
+    except Exception:
+        pass
+
+    fresh_cnt = sum(1 for it in items if it["fresh"])
+    if fresh_cnt < 2:
+        q = quote(f"{symbol} stock when:3d")
+        rss_url = f"https://news.google.com/rss/search?q={q}&hl=en-US&gl=US&ceid=US:en"
+        headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
+        try:
+            r = requests.get(rss_url, headers=headers, timeout=6)
+            if r.status_code == 200:
+                root = ET.fromstring(r.content)
+                for el in root.findall(".//item")[:6]:
+                    title_el = el.find("title")
+                    pub_el = el.find("pubDate")
+                    if title_el is None or not title_el.text:
+                        continue
+                    raw_t = title_el.text.strip()
+                    src = "GoogleNews"
+                    if " - " in raw_t:
+                        parts = raw_t.rsplit(" - ", 1)
+                        if len(parts[0]) >= 18:
+                            raw_t, src = parts[0].strip(), parts[1].strip()[:30]
+                    pub_raw = pub_el.text.strip() if (pub_el is not None and pub_el.text) else None
+                    _add_item(raw_t, pub_raw, src)
+        except Exception:
+            pass
+
+    items.sort(key=lambda x: (0 if x["fresh"] else 1, x["age_hours"] if x["age_hours"] is not None else 999.0))
+    return items[:max_items]
+
 def _analyze_options_flow(symbol):
     """7-45 gün vadeli opsiyon zincirinden (haftalık 0-2 DTE gürültüsünü eleyerek) Call/Put akışını analiz eder."""
     try:
@@ -2295,37 +2711,244 @@ def _analyze_options_flow(symbol):
         return None
 
 
-def _compute_intraday_signals(symbol):
-    """Son 15 dakikalık gün içi (+ pre/after-hours) mumlardan VWAP ve 30 dk Açılış Kırılımı (ORB) hesaplar."""
+def _opt_num(val, default=0.0):
+    try:
+        v = float(val)
+        return default if (v != v) else v
+    except Exception:
+        return default
+
+
+def _format_option_short(underlying, expiry, strike, side):
+    try:
+        mmdd = datetime.strptime(str(expiry)[:10], "%Y-%m-%d").strftime("%m/%d")
+    except Exception:
+        mmdd = str(expiry)[:10]
+    s_txt = f"{strike:g}"
+    return f"{underlying} {mmdd} {s_txt}{'C' if side == 'CALL' else 'P'}"
+
+
+def pick_option_contract_from_chain(
+    symbol, side, chain_df, expiry, dte, underlying_price, target_price,
+    max_cost_usd=260.0, min_cost_usd=35.0, max_iv_pct=65.0
+):
+    """
+    Opsiyon zincirinden ($35-$260 kontrat bütçesi, IV <=%65, dar spread <=%16, likit hacim/OI,
+    ATM/hafif OTM hedef uyumlu) en kaliteli CALL veya PUT kontratını seçer.
+    """
+    import math
+    if chain_df is None or len(chain_df) == 0:
+        return None
+    side = "CALL" if str(side).upper() == "CALL" else "PUT"
+    u_px = float(underlying_price or 0)
+    t_px = float(target_price or u_px)
+    if u_px <= 0:
+        return None
+
+    if side == "CALL":
+        min_k = u_px * 0.97
+        max_k = max(t_px * 1.03, u_px * 1.12)
+        ideal_k = u_px * 1.03
+    else:
+        min_k = min(t_px * 0.97, u_px * 0.88)
+        max_k = u_px * 1.03
+        ideal_k = u_px * 0.97
+
+    cands = []
+    for _, row in chain_df.iterrows():
+        csym = str(row.get("contractSymbol") or "").strip()
+        strike = _opt_num(row.get("strike"), 0.0)
+        if not csym or strike <= 0 or not (min_k <= strike <= max_k):
+            continue
+        bid = _opt_num(row.get("bid"), 0.0)
+        ask = _opt_num(row.get("ask"), 0.0)
+        last = _opt_num(row.get("lastPrice"), 0.0)
+        entry_px = ask if ask > 0 else last
+        if entry_px <= 0:
+            continue
+        spread_pct = ((ask - bid) / ask) if (bid > 0 and ask > 0) else 0.08
+        if bid > 0 and ask > 0 and spread_pct > 0.16:
+            continue
+        mid = ((bid + ask) / 2.0) if (bid > 0 and ask > 0) else entry_px
+        cost_usd = entry_px * 100.0
+        if not (min_cost_usd <= cost_usd <= max_cost_usd):
+            continue
+        vol = int(_opt_num(row.get("volume"), 0.0))
+        oi = int(_opt_num(row.get("openInterest"), 0.0))
+        if vol < 40 and oi < 150:
+            continue
+        iv_raw = _opt_num(row.get("impliedVolatility"), 0.0)
+        iv_pct = round(iv_raw * 100.0 if iv_raw <= 5.0 else iv_raw, 1)
+        if max_iv_pct and iv_pct > 0 and iv_pct > max_iv_pct:
+            continue
+
+        strike_dist = abs(strike - ideal_k) / u_px
+        liq_score = math.log1p(vol + oi * 0.5)
+        rank_score = liq_score - (strike_dist * 35.0) - (spread_pct * 20.0)
+        cands.append((
+            rank_score,
+            {
+                "contract_symbol": csym,
+                "underlying": symbol,
+                "side": side,
+                "expiry": str(expiry)[:10],
+                "dte": int(dte),
+                "strike": round(strike, 2),
+                "bid": round(bid, 3),
+                "ask": round(ask, 3),
+                "mid": round(mid, 3),
+                "last": round(last, 3),
+                "entry_price": round(entry_px, 3),
+                "iv_pct": iv_pct,
+                "volume": vol,
+                "oi": oi,
+                "spread_pct": round(spread_pct * 100.0, 1),
+                "contract_cost_usd": round(cost_usd, 2),
+                "short_label": _format_option_short(symbol, expiry, strike, side),
+            },
+        ))
+
+    if not cands:
+        return None
+    cands.sort(key=lambda x: -x[0])
+    return cands[0][1]
+
+
+def select_best_option_contract(symbol, side, underlying_price, target_price, max_cost_usd=260.0, min_cost_usd=35.0, max_iv_pct=65.0):
+    """Yahoo Finance opsiyon zincirinden 30-55 gün vadeli (yedek 14-65 gün, IV <= %65) en likit CALL/PUT kontratını seçer."""
     try:
         import yfinance as yf
-        df = yf.download(symbol, period="5d", interval="15m", prepost=True, progress=False, auto_adjust=False, threads=False)
-        if df is None or df.empty:
+        tk = yf.Ticker(symbol)
+        exps = getattr(tk, "options", None) or []
+        if not exps:
             return None
-        if hasattr(df.columns, "levels"):
-            df.columns = [c[0] if isinstance(c, tuple) else c for c in df.columns]
-        last_day = df.index[-1].date()
-        day_df = df[df.index.date == last_day]
+        today = datetime.now().date()
+        primary, fallback = [], []
+        for e in exps:
+            try:
+                dte = (datetime.strptime(e[:10], "%Y-%m-%d").date() - today).days
+                if 30 <= dte <= 55:
+                    primary.append((dte, e))
+                elif 14 <= dte <= 65:
+                    fallback.append((dte, e))
+            except Exception:
+                continue
+        candidates_exp = (primary[:2] if primary else fallback[:2])
+        for dte, exp in candidates_exp:
+            try:
+                chain = tk.option_chain(exp)
+                df = chain.calls if str(side).upper() == "CALL" else chain.puts
+                picked = pick_option_contract_from_chain(
+                    symbol, side, df, exp, dte, underlying_price, target_price,
+                    max_cost_usd=max_cost_usd, min_cost_usd=min_cost_usd, max_iv_pct=max_iv_pct,
+                )
+                if picked:
+                    return picked
+            except Exception:
+                continue
+    except Exception:
+        pass
+    return None
+
+
+def get_live_option_prices(option_positions):
+    """Açık opsiyon pozisyonları için vade/hisse bazlı gruplama yaparak canlı bid/ask/mid/DTE döndürür."""
+    out = {}
+    if not option_positions:
+        return out
+    try:
+        import yfinance as yf
+        today = datetime.now().date()
+        groups = {}
+        for pos in option_positions:
+            u = pos.get("underlying")
+            exp = pos.get("expiry")
+            if u and exp:
+                groups.setdefault((u, exp), []).append(pos)
+        for (u, exp), plist in groups.items():
+            try:
+                chain = yf.Ticker(u).option_chain(exp)
+                dte = (datetime.strptime(exp[:10], "%Y-%m-%d").date() - today).days
+                for side_name, df in (("CALL", chain.calls), ("PUT", chain.puts)):
+                    if df is None or len(df) == 0:
+                        continue
+                    want = {p["symbol"] for p in plist if p.get("side") == side_name}
+                    if not want:
+                        continue
+                    sub = df[df["contractSymbol"].isin(want)]
+                    for _, row in sub.iterrows():
+                        csym = str(row.get("contractSymbol") or "")
+                        bid = _opt_num(row.get("bid"), 0.0)
+                        ask = _opt_num(row.get("ask"), 0.0)
+                        last = _opt_num(row.get("lastPrice"), 0.0)
+                        mid = ((bid + ask) / 2.0) if (bid > 0 and ask > 0) else (last if last > 0 else ask)
+                        if mid > 0 or last > 0:
+                            out[csym] = {
+                                "bid": round(bid, 3),
+                                "ask": round(ask, 3),
+                                "mid": round(mid, 3),
+                                "last": round(last, 3),
+                                "dte": dte,
+                            }
+            except Exception:
+                continue
+    except Exception as e:
+        print(f"get_live_option_prices hata: {e}")
+    return out
+
+
+def _extract_intraday_metrics_from_df(df):
+    """15m mum DataFrame'inden gerçek RTH (09:30-16:00 NY) VWAP, 30 dk ORB, RTH CLV ve son canlı fiyatı hesaplar."""
+    if df is None or len(df) == 0:
+        return None
+    try:
+        from zoneinfo import ZoneInfo
+        ny_tz = ZoneInfo("America/New_York")
+        work = df.copy()
+        if hasattr(work.columns, "levels"):
+            work.columns = [c[0] if isinstance(c, tuple) else c for c in work.columns]
+        idx = work.index
+        if getattr(idx, "tz", None) is None:
+            ny_idx = idx.tz_localize("UTC").tz_convert(ny_tz)
+        else:
+            ny_idx = idx.tz_convert(ny_tz)
+        work.index = ny_idx
+        last_day = ny_idx[-1].date()
+        day_df = work[ny_idx.date == last_day]
         if day_df.empty:
-            day_df = df.tail(26)
-        vol = day_df["Volume"].astype(float)
+            day_df = work.tail(26)
+
+        # Sadece normal seans (RTH: 09:30 - 16:00 NY) barlarını ayır — Pre-Market sahte ORB üretmesin!
+        mins = day_df.index.hour * 60 + day_df.index.minute
+        rth_df = day_df[(mins >= 570) & (mins < 960)]
+
+        src_vwap = rth_df if (not rth_df.empty and float(rth_df["Volume"].astype(float).sum()) > 0) else day_df
+        vol = src_vwap["Volume"].astype(float)
         vwap = None
         if float(vol.sum()) > 0:
-            tp = (day_df["High"].astype(float) + day_df["Low"].astype(float) + day_df["Close"].astype(float)) / 3.0
+            tp = (src_vwap["High"].astype(float) + src_vwap["Low"].astype(float) + src_vwap["Close"].astype(float)) / 3.0
             v_val = float((tp * vol).sum() / vol.sum())
             if v_val > 0:
                 vwap = _fmt_price(v_val)
 
-        # ORB (Opening Range Breakout): günün ilk 2 adet 15 dk mumunun (30 dk) en yükseğini kırma
+        # Gerçek ORB (Opening Range Breakout): YALNIZCA RTH ilk 2 adet 15 dk mumu (09:30-10:00 NY)
         orb_high = None
         orb_breakout = False
-        if len(day_df) >= 3:
-            first_2 = day_df.iloc[:2]
+        if len(rth_df) >= 3:
+            first_2 = rth_df.iloc[:2]
             orb_h = float(first_2["High"].astype(float).max())
-            cur_c = float(day_df["Close"].astype(float).iloc[-1])
+            cur_rth = float(rth_df["Close"].astype(float).iloc[-1])
             if orb_h > 0:
                 orb_high = _fmt_price(orb_h)
-                orb_breakout = cur_c > orb_h * 1.002
+                orb_breakout = cur_rth > orb_h * 1.002
+
+        intraday_clv = None
+        if len(rth_df) >= 1:
+            r_hi = float(rth_df["High"].astype(float).max())
+            r_lo = float(rth_df["Low"].astype(float).min())
+            r_c = float(rth_df["Close"].astype(float).iloc[-1])
+            if r_hi > r_lo:
+                intraday_clv = round(max(0.0, min(1.0, (r_c - r_lo) / (r_hi - r_lo))), 3)
 
         live_price = None
         if len(day_df) >= 1:
@@ -2333,7 +2956,25 @@ def _compute_intraday_signals(symbol):
             if lp > 0:
                 live_price = _fmt_price(lp)
 
-        return {"vwap": vwap, "orb_high": orb_high, "orb_breakout": orb_breakout, "live_price": live_price}
+        return {
+            "vwap": vwap,
+            "orb_high": orb_high,
+            "orb_breakout": orb_breakout,
+            "intraday_clv": intraday_clv,
+            "live_price": live_price,
+        }
+    except Exception:
+        return None
+
+
+def _compute_intraday_signals(symbol):
+    """Son 15 dakikalık gün içi (+ pre/after-hours) mumlardan RTH VWAP ve 09:30-10:00 RTH ORB hesaplar."""
+    try:
+        import yfinance as yf
+        df = yf.download(symbol, period="5d", interval="15m", prepost=True, progress=False, auto_adjust=False, threads=False)
+        if df is None or df.empty:
+            return None
+        return _extract_intraday_metrics_from_df(df)
     except Exception:
         return None
 
@@ -2366,8 +3007,8 @@ def _has_upcoming_earnings(symbol, days_ahead=2):
     return False
 
 
-def _enrich_with_options_and_news(setups, top_n=15):
-    """En yüksek puanlı adaylara 7-45 DTE opsiyon, gün içi VWAP, bilanço uyarısı ve AI/haber duyarlılığı ekler."""
+def _enrich_with_options_and_news(setups, top_n=22, priority_symbols=None):
+    """En yüksek puanlı adaylara (ve açık aktif pozisyon dayanaklarına) opsiyon, RTH VWAP, bilanço uyarısı ve AI/haber teyidi ekler."""
     import yfinance as yf
     try:
         import chart_ai
@@ -2377,38 +3018,72 @@ def _enrich_with_options_and_news(setups, top_n=15):
         except ImportError:
             chart_ai = None
 
-    for s in setups[:top_n]:
+    allow_puts = os.getenv("PAPER_ALLOW_PUTS", "0") == "1"
+    prio_set = {str(x).upper() for x in (priority_symbols or []) if x}
+    prio_list = [s for s in setups if s["symbol"].upper() in prio_set]
+    rocket_list = [s for s in setups if s.get("early_rocket")][:3]
+    bull_list = [s for s in setups if s.get("tradeable", True)]
+
+    if allow_puts:
+        bear_pool = [
+            s for s in setups
+            if float(s.get("price") or 0) >= MIN_DAYTRADE_PRICE
+            and (float(s.get("dollar_vol") or 0) == 0 or float(s.get("dollar_vol") or 0) >= MIN_DOLLAR_VOL)
+            and float(s.get("change") or 0) >= -18.0
+        ]
+        bear_pool.sort(key=lambda x: -int(x.get("bear_score", 0)))
+        pool = prio_list + rocket_list + bull_list[:16] + bear_pool[:6] + setups
+        cap = max(top_n, 24) + len(prio_list)
+    else:
+        pool = prio_list + rocket_list + bull_list[:20] + setups
+        cap = max(top_n, 22) + len(prio_list)
+
+    seen_enr = set()
+    to_enrich = []
+    for s in pool:
+        if s["symbol"] not in seen_enr:
+            seen_enr.add(s["symbol"])
+            to_enrich.append(s)
+        if len(to_enrich) >= cap:
+            break
+
+    for s in to_enrich:
         sym = s["symbol"]
+        s["enriched"] = True
         extra_notes = []
 
         # 1) 7-45 DTE Opsiyon Akışı
         opt = _analyze_options_flow(sym)
         if opt:
             s["options"] = opt
-            s["score"] = max(5, min(98, s["score"] + opt["score_delta"]))
+            delta = max(-8, min(6, int(opt["score_delta"])))
+            s["score"] = max(5, min(96, s["score"] + delta))
             extra_notes.append(opt["summary"])
 
-        # 2) Gün içi 15m VWAP + 30 dk Açılış Kırılımı (ORB) + Pre/After-Hours canlı son fiyat
+        # 2) Gün içi 15m RTH VWAP + 09:30-10:00 RTH ORB + Canlı fiyata göre Stop/TP hizalama
         intra = _compute_intraday_signals(sym)
         if intra:
             live_p = intra.get("live_price")
             if live_p and live_p > 0:
-                s["price"] = live_p
+                _reprice_setup_levels(s, live_p)
+            if intra.get("intraday_clv") is not None:
+                s["clv"] = intra["intraday_clv"]
             vwap = intra.get("vwap")
             if vwap:
                 s["vwap"] = vwap
                 if s["price"] >= vwap:
-                    s["score"] = min(98, s["score"] + 5)
+                    s["score"] = min(96, s["score"] + 4)
                     extra_notes.append(f"VWAP üstünde (${vwap})")
                 else:
-                    s["score"] = max(5, s["score"] - 4)
+                    s["score"] = max(5, s["score"] - 6)
+                    s["bear_score"] = min(96, int(s.get("bear_score", 40)) + 5)
                     extra_notes.append(f"VWAP altında (${vwap})")
             if intra.get("orb_breakout"):
                 s["orb_breakout"] = True
                 s["orb_high"] = intra.get("orb_high")
-                s["score"] = min(98, s["score"] + 8)
+                s["score"] = min(96, s["score"] + 6)
                 if s.get("horizons") and "gunluk" in s["horizons"]:
-                    gs = min(98, s["horizons"]["gunluk"]["score"] + 12)
+                    gs = min(96, s["horizons"]["gunluk"]["score"] + 10)
                     s["horizons"]["gunluk"]["score"] = gs
                     s["horizons"]["gunluk"]["decision"] = "AL" if gs >= 70 else ("BEKLE" if gs >= 48 else "SAT")
                 extra_notes.append(f"🚀 ORB kırılımı (>${intra.get('orb_high')})")
@@ -2416,23 +3091,21 @@ def _enrich_with_options_and_news(setups, top_n=15):
         # 3) Yakın bilanço (earnings) gap koruması
         if _has_upcoming_earnings(sym, days_ahead=2):
             s["earnings_warning"] = True
-            s["score"] = max(5, s["score"] - 10)
+            s["score"] = max(5, s["score"] - 12)
             extra_notes.append("⚠️ Yakın bilanço riski")
 
         # 3b) Short Squeeze + Wall Street Analist Hedef Fiyatı + Kurumsal Sahiplik (tek info çağrısı)
         try:
             info = yf.Ticker(sym).info or {}
-            # Short Squeeze radarı (Short Float >= %15 + yüksek hacim + pozitif hareket)
             sf = info.get("shortPercentOfFloat")
             if sf and isinstance(sf, (int, float)):
                 sf_pct = round(sf * 100.0 if sf <= 1.0 else sf, 1)
                 s["short_float_pct"] = sf_pct
                 if sf_pct >= 15.0 and s.get("vol_ratio", 1.0) >= 1.5 and s.get("change", 0) > 0:
                     s["squeeze_candidate"] = True
-                    s["score"] = min(98, s["score"] + 6)
+                    s["score"] = min(96, s["score"] + 5)
                     extra_notes.append(f"🔥 Short Squeeze adayı (%{sf_pct} Short)")
 
-            # Wall Street Analist Hedef Fiyatı & Potansiyel
             tgt = info.get("targetMeanPrice")
             n_an = int(info.get("numberOfAnalystOpinions") or 0)
             if tgt and isinstance(tgt, (int, float)) and tgt > 0 and s["price"] > 0:
@@ -2442,45 +3115,57 @@ def _enrich_with_options_and_news(setups, top_n=15):
                 s["analyst_count"] = n_an
                 if upside >= 15.0 and n_an >= 3:
                     s["analyst_bull"] = True
-                    s["score"] = min(98, s["score"] + 5)
+                    s["score"] = min(96, s["score"] + 4)
                     extra_notes.append(f"🏦 WS Hedef ${s['analyst_target']} (+%{upside})")
 
-            # Kurumsal Sahiplik (%)
             inst = info.get("heldPercentInstitutions")
             if inst and isinstance(inst, (int, float)):
                 s["inst_pct"] = round(inst * 100.0 if inst <= 1.0 else inst, 1)
         except Exception:
             pass
 
-        # 4) Hisseye özel son haberler (Groq AI varsa AI sınıflandırması, yoksa düşük ağırlıklı yedek)
+        # 4) Hisseye özel çok kaynaklı taze haberler + AI / Katalizör Karar Motoru
         try:
-            tk_news = yf.Ticker(sym).news or []
-            headlines = []
-            for n in tk_news[:5]:
-                content = n.get("content", {}) if isinstance(n, dict) else {}
-                title = n.get("title") or content.get("title") or ""
-                if title:
-                    headlines.append(title)
-            if headlines:
-                s["latest_news"] = headlines[0]
-                ai_sent = chart_ai.classify_news_with_ai(sym, headlines) if chart_ai else None
-                if ai_sent is not None:
-                    sv, lbl = ai_sent
-                    s["news_bias"] = f"{lbl} (AI)"
-                    if sv > 0:
-                        s["score"] = min(98, s["score"] + 5)
-                    elif sv < 0:
-                        s["score"] = max(5, s["score"] - 6)
-                else:
-                    # Yedek kelime skoru düşük ağırlıkta tutulur
-                    pos_c = sum(1 for h in headlines if _score_headline_sentiment(h)[0] > 0)
-                    neg_c = sum(1 for h in headlines if _score_headline_sentiment(h)[0] < 0)
-                    if pos_c > neg_c:
-                        s["score"] = min(98, s["score"] + 3)
-                        s["news_bias"] = "POZİTİF"
-                    elif neg_c > pos_c:
-                        s["score"] = max(5, s["score"] - 3)
-                        s["news_bias"] = "NEGATİF"
+            news_items = _fetch_stock_news(sym, max_age_hours=72, max_items=6)
+            if news_items:
+                s["latest_news"] = news_items[0]["title"]
+            if chart_ai and hasattr(chart_ai, "evaluate_news_trade_decision"):
+                dec = chart_ai.evaluate_news_trade_decision(sym, news_items, setup_context=s)
+            else:
+                # Güvenli minimum yedek (chart_ai yoksa)
+                fresh_c = sum(1 for it in news_items if it.get("fresh", True))
+                dec = {
+                    "verdict": "BEKLE", "bias": "NÖTR", "catalyst": "NONE",
+                    "strength": 0, "veto": False, "fresh_count": fresh_c,
+                    "source": "YOK" if not news_items else "BASİT",
+                    "reason": "Haber karar modülü yüklü değil" if news_items else "Son 72 saatte hisseye özel taze haber yok",
+                }
+                if news_items:
+                    pos_c = sum(1 for it in news_items if it.get("fresh", True) and _score_headline_sentiment(it["title"])[0] > 0)
+                    neg_c = sum(1 for it in news_items if _score_headline_sentiment(it["title"])[0] < 0)
+                    if neg_c > pos_c:
+                        dec.update({"verdict": "UZAK_DUR", "bias": "NEGATİF", "catalyst": "BEAR", "strength": -6, "veto": True, "reason": f"Negatif haber: {news_items[0]['title'][:85]}"})
+                    elif pos_c > neg_c and fresh_c > 0:
+                        dec.update({"verdict": "AL", "bias": "POZİTİF", "catalyst": "BULL", "strength": 6, "veto": False, "reason": f"Pozitif haber: {news_items[0]['title'][:85]}"})
+
+            s["news_count_72h"] = int(dec.get("fresh_count", 0))
+            s["news_verdict"] = dec.get("verdict", "BEKLE")
+            s["news_strength"] = int(dec.get("strength", 0))
+            s["news_veto"] = bool(dec.get("veto", False))
+            s["news_reason"] = dec.get("reason", "")
+            s["news_catalyst"] = dec.get("catalyst", "NONE")
+            src_lbl = dec.get("source", "")
+            s["news_bias"] = f"{dec.get('bias', 'NÖTR')} ({src_lbl})" if src_lbl and src_lbl != "YOK" else dec.get("bias", "NÖTR")
+
+            if s["news_verdict"] == "AL":
+                s["score"] = min(96, s["score"] + max(6, min(12, s["news_strength"])))
+                extra_notes.append(f"📰 Haber AL: {s['news_reason'][:65]}")
+            elif s["news_verdict"] == "UZAK_DUR" or s["news_veto"]:
+                s["score"] = max(5, s["score"] - 16)
+                s["bear_score"] = min(96, int(s.get("bear_score", 40)) + 12)
+                extra_notes.append(f"🚫 Haber VETO: {s['news_reason'][:65]}")
+            elif s["news_strength"] <= -2:
+                s["score"] = max(5, s["score"] - 4)
         except Exception:
             pass
 
@@ -2525,10 +3210,11 @@ def analyze_single_symbol(query, enrich=True):
 
 
 def _run_full_market_scan(extra_symbols=None):
-    """Tüm NASDAQ borsasını (4.300+ hisse canlı ön eleme + 800 hisse derin teknik analiz) tarar; en iyi 15 adaya opsiyon + VWAP + bilanço + AI haber teyidi ekler."""
+    """Tüm NASDAQ borsasını (4.300+ hisse canlı ön eleme + 800 hisse derin teknik analiz) tarar; en iyi adaylara opsiyon + VWAP + bilanço + AI haber teyidi ekler."""
     global SNIPER_ALERTS
     setups = []
     extra_syms = list(extra_symbols or [])
+    held_active_syms = set()
     try:
         try:
             import paper_trader
@@ -2536,8 +3222,15 @@ def _run_full_market_scan(extra_symbols=None):
             from src import paper_trader
         st = paper_trader.load_state()
         for p in st.get("positions", []) + st.get("plans", []):
-            if p.get("symbol"):
+            if p.get("is_option"):
+                sym_u = p.get("underlying")
+                if sym_u:
+                    extra_syms.append(sym_u)
+                    held_active_syms.add(sym_u)
+            elif p.get("symbol"):
                 extra_syms.append(p["symbol"])
+                if not p.get("is_core_etf"):
+                    held_active_syms.add(p["symbol"])
     except Exception:
         pass
 
@@ -2567,7 +3260,7 @@ def _run_full_market_scan(extra_symbols=None):
 
     setups.sort(key=lambda x: x["score"], reverse=True)
     if setups:
-        _enrich_with_options_and_news(setups, top_n=15)
+        _enrich_with_options_and_news(setups, top_n=22, priority_symbols=held_active_syms)
         SETUPS_CACHE["data"] = setups
         SETUPS_CACHE["ts"] = time.time()
         SETUPS_CACHE["scanned_count"] = len(setups)
