@@ -37,8 +37,8 @@ jobs:
       - name: NASDAQ tarama ve 1000$ sanal portfoy
         working-directory: NasdaqBot-Yukle/bot1haber
         env:
-          WATCH_LOOP_MINUTES: "11"
-          WATCH_INTERVAL_SEC: "180"
+          WATCH_LOOP_MINUTES: "12"
+          WATCH_INTERVAL_SEC: "30"
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           CHAT_ID: ${{ secrets.CHAT_ID }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
