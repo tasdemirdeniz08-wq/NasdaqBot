@@ -2081,9 +2081,12 @@ def _reprice_setup_levels(s, new_price):
     prev = float(s.get("prev_close") or 0)
     ema20 = float(s.get("ema20") or 0)
     atr = float(s.get("atr") or p * 0.025)
+    orig_brk = float(s.get("breakout") or 0)
+    if orig_brk > 0 and not s.get("swing_breakout"):
+        s["swing_breakout"] = _fmt_price(orig_brk)
     lv = _calc_trade_levels(
         p,
-        max(float(s.get("breakout") or p * 1.02), p + 0.5 * atr),
+        max(orig_brk if orig_brk > 0 else p * 1.02, p + 0.5 * atr),
         min(float(s.get("support_1") or p * 0.94), p - 0.5 * atr),
         min(float(s.get("support_2") or p * 0.90), p - 1.2 * atr),
         atr,
@@ -2994,13 +2997,13 @@ def _compute_intraday_signals(symbol):
         return None
 
 
-def _has_upcoming_earnings(symbol, days_ahead=2):
-    """Hissenin önümüzdeki 2 gün içinde bilanço (earnings) açıklaması varsa True döndürür."""
+def _check_earnings_window(symbol, days_ahead=2, days_behind=3):
+    """Hissenin yaklaşan bilançosu (<=days_ahead) veya son bilançodan hemen sonraki (PEAD <=days_behind) penceresini kontrol eder."""
+    res = {"upcoming_warning": False, "post_earnings": False, "days_since": None}
     try:
         import yfinance as yf
-        cal = yf.Ticker(symbol).calendar
-        if not cal:
-            return False
+        tk = yf.Ticker(symbol)
+        cal = getattr(tk, "calendar", None)
         dates = []
         if isinstance(cal, dict):
             ev = cal.get("Earnings Date") or cal.get("Earnings High")
@@ -3008,18 +3011,34 @@ def _has_upcoming_earnings(symbol, days_ahead=2):
                 dates.extend(ev)
             elif ev is not None:
                 dates.append(ev)
+        try:
+            ed = tk.earnings_dates
+            if ed is not None and len(ed) > 0:
+                dates.extend(list(ed.index[:6]))
+        except Exception:
+            pass
         today = datetime.now().date()
         for d in dates:
             try:
                 dt = d.date() if hasattr(d, "date") else datetime.strptime(str(d)[:10], "%Y-%m-%d").date()
                 diff = (dt - today).days
                 if 0 <= diff <= days_ahead:
-                    return True
+                    res["upcoming_warning"] = True
+                if -days_behind <= diff <= -1:
+                    res["post_earnings"] = True
+                    ds = abs(diff)
+                    if res["days_since"] is None or ds < res["days_since"]:
+                        res["days_since"] = ds
             except Exception:
                 continue
     except Exception:
         pass
-    return False
+    return res
+
+
+def _has_upcoming_earnings(symbol, days_ahead=2):
+    """Hissenin önümüzdeki 2 gün içinde bilanço (earnings) açıklaması varsa True döndürür."""
+    return bool(_check_earnings_window(symbol, days_ahead=days_ahead).get("upcoming_warning"))
 
 
 def _enrich_with_options_and_news(setups, top_n=22, priority_symbols=None):
@@ -3106,11 +3125,15 @@ def _enrich_with_options_and_news(setups, top_n=22, priority_symbols=None):
                     s["horizons"]["gunluk"]["decision"] = "AL" if gs >= 70 else ("BEKLE" if gs >= 48 else "SAT")
                 extra_notes.append(f"🚀 ORB kırılımı (>${intra.get('orb_high')})")
 
-        # 3) Yakın bilanço (earnings) gap koruması
-        if _has_upcoming_earnings(sym, days_ahead=2):
+        # 3) Yakın bilanço (earnings) gap koruması + Bilanço Sonrası Dalga (PEAD) tespiti
+        earn_info = _check_earnings_window(sym, days_ahead=2, days_behind=3)
+        if earn_info.get("upcoming_warning"):
             s["earnings_warning"] = True
             s["score"] = max(5, s["score"] - 12)
             extra_notes.append("⚠️ Yakın bilanço riski")
+        if earn_info.get("post_earnings"):
+            s["post_earnings_window"] = True
+            s["days_since_earnings"] = earn_info.get("days_since")
 
         # 3b) Short Squeeze + Wall Street Analist Hedef Fiyatı + Kurumsal Sahiplik (tek info çağrısı)
         try:
@@ -3147,6 +3170,14 @@ def _enrich_with_options_and_news(setups, top_n=22, priority_symbols=None):
             news_items = _fetch_stock_news(sym, max_age_hours=72, max_items=6)
             if news_items:
                 s["latest_news"] = news_items[0]["title"]
+                s["news_list"] = [
+                    {
+                        "title": str(it.get("title") or "")[:115],
+                        "age_hours": it.get("age_hours"),
+                        "source": str(it.get("source") or "")[:30],
+                    }
+                    for it in news_items[:4]
+                ]
             if chart_ai and hasattr(chart_ai, "evaluate_news_trade_decision"):
                 dec = chart_ai.evaluate_news_trade_decision(sym, news_items, setup_context=s)
             else:
@@ -3174,6 +3205,28 @@ def _enrich_with_options_and_news(setups, top_n=22, priority_symbols=None):
             s["news_catalyst"] = dec.get("catalyst", "NONE")
             src_lbl = dec.get("source", "")
             s["news_bias"] = f"{dec.get('bias', 'NÖTR')} ({src_lbl})" if src_lbl and src_lbl != "YOK" else dec.get("bias", "NÖTR")
+
+            # Bilanço Sonrası Dalga (PEAD): son 1-3 günde bilanço VEYA taze bilanço aşımı haberi + hacimli yükseliş
+            _pead_kws = ("beats estimates", "beat estimates", "earnings beat", "quarterly results", "raises guidance", "q1 ", "q2 ", "q3 ", "q4 ")
+            is_pead_news = any(
+                (it.get("age_hours") is None or float(it["age_hours"]) <= 48.0)
+                and any(kw in str(it.get("title") or "").lower() for kw in _pead_kws)
+                for it in (news_items or [])
+            )
+            above_vwap_ok = (not s.get("vwap")) or float(s.get("price") or 0) >= float(s["vwap"])
+            clv_ok = (s.get("clv") is None) or float(s["clv"]) >= 0.65
+            if (
+                (s.get("post_earnings_window") or (not s.get("earnings_warning") and is_pead_news and clv_ok))
+                and not s.get("earnings_warning")
+                and not s.get("news_veto")
+                and s.get("news_verdict") != "UZAK_DUR"
+                and float(s.get("change") or 0) >= 4.5
+                and float(s.get("vol_ratio") or 0) >= 1.8
+                and above_vwap_ok
+            ):
+                s["pead_breakout"] = True
+                s["score"] = min(96, s["score"] + 10)
+                extra_notes.append(f"📈 PEAD Bilanço Patlaması (+%{s['change']:.1f}, {s['vol_ratio']}x)")
 
             if s["news_verdict"] == "AL":
                 s["score"] = min(96, s["score"] + max(6, min(12, s["news_strength"])))

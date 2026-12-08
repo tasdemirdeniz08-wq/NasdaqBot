@@ -224,6 +224,11 @@
       <div class="card-title"><span>🔥 Günün En Sert Yükselenleri (Hacimli)</span></div>
       <div id="radarMovers"></div>
     </div>
+
+    <div class="card">
+      <div class="card-title"><span>📰 Canlı Hisse Haberleri &amp; Bot Kararları</span><span class="muted">Son 72 Saat</span></div>
+      <div id="radarNews"></div>
+    </div>
   </div>
 
   <!-- TAB 2: ROKETLER -->
@@ -341,12 +346,19 @@ function setHorizon(h) {
   renderRockets();
 }
 
+function escHtml(str) {
+  return String(str || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+}
+
 function rocketCardHTML(s) {
   const chgCls = s.change >= 0 ? 'green' : 'red';
   const scCls = s.score >= 75 ? '' : 'mid';
   const hz = s.horizons || {};
   const g = hz.gunluk || {}, sw = hz.swing_2_3 || {}, w = hz.haftalik || {};
   const tags = [];
+  if (s.pead_breakout) tags.push('📈 PEAD');
+  if (s.news_verdict === 'AL') tags.push('📰 Haber AL');
+  else if (s.news_veto || s.news_verdict === 'UZAK_DUR') tags.push('🚫 Haber VETO');
   if (s.orb_breakout) tags.push('🚀 ORB');
   if (s.oversold_bounce) tags.push('🔄 Dönüş');
   if (s.rs_leader) tags.push('💪 RS +' + s.rs_vs_ndx + '%');
@@ -354,6 +366,7 @@ function rocketCardHTML(s) {
   if (s.unusual_opt) tags.push('⚡ Olağandışı CALL');
   if (s.analyst_target && (s.analyst_upside_pct||0) >= 15) tags.push('🏦 WS +' + s.analyst_upside_pct.toFixed(0) + '%');
   if (s.inst_pct && s.inst_pct >= 50) tags.push('🏛️ Kurumsal %' + Math.round(s.inst_pct));
+  const newsLine = s.latest_news ? `<div style="font-size:11.5px;color:var(--muted);margin-top:6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">📰 ${escHtml(s.latest_news)}</div>` : '';
   return `
     <div class="rocket" onclick="openDetail('${s.short}')">
       <div class="r-top">
@@ -370,6 +383,7 @@ function rocketCardHTML(s) {
         <div class="hz-box">2-3 Gün <b class="${sw.decision==='AL'?'green':(sw.decision==='SAT'?'red':'gold')}">${sw.decision||'-'} (${sw.score||'-'})</b></div>
         <div class="hz-box">Haftalık <b class="${w.decision==='AL'?'green':(w.decision==='SAT'?'red':'gold')}">${w.decision||'-'} (${w.score||'-'})</b></div>
       </div>
+      ${newsLine}
       <div class="levels">
         <span>🛑 Stop <b class="red">$${fmt(s.stop_loss)}</b></span>
         <span>🎯 TP1 <b class="green">$${fmt(s.tp1)}</b></span>
@@ -429,6 +443,27 @@ function renderAll() {
     const vm = m.volume >= 1e6 ? (m.volume/1e6).toFixed(1)+'M' : Math.round(m.volume/1e3)+'K';
     return `<div class="row-item"><b>${m.symbol}</b><span>$${fmt(m.price)}</span><span class="green" style="font-weight:800">+${m.pct.toFixed(1)}%</span><span style="color:var(--muted);font-size:11.5px">Hacim ${vm}</span></div>`;
   }).join('') || '<div class="empty">Hareket yok</div>';
+
+  const sn = (DATA.stock_news && DATA.stock_news.length) ? DATA.stock_news : rockets.filter(x => x.latest_news).map(x => ({
+    symbol: x.short, price: x.price, change: x.change, verdict: x.news_verdict || 'BEKLE',
+    reason: x.news_reason || '', title: x.latest_news, pead: x.pead_breakout, age_hours: null, source: ''
+  }));
+  const rNewsEl = document.getElementById('radarNews');
+  if (rNewsEl) {
+    rNewsEl.innerHTML = sn.slice(0, 8).map(n => {
+      const vc = n.verdict === 'AL' ? 'green' : (n.verdict === 'UZAK_DUR' ? 'red' : 'gold');
+      const ageS = (n.age_hours !== null && n.age_hours !== undefined) ? `${Math.round(n.age_hours)}s` : '';
+      const meta = [ageS, n.source].filter(Boolean).join(' · ');
+      return `<div class="row-item" style="cursor:pointer;display:block" onclick="openDetail('${escHtml(n.symbol)}')">
+        <div style="display:flex;justify-content:space-between;align-items:center">
+          <b>${escHtml(n.symbol)} ${n.pead ? '📈PEAD' : ''} <small class="${(n.change||0)>=0?'green':'red'}">(${(n.change||0)>=0?'+':''}${n.change||0}%)</small></b>
+          <span class="${vc}" style="font-weight:800;font-size:11.5px">${escHtml(n.verdict||'BEKLE')}${meta ? ' · ' + escHtml(meta) : ''}</span>
+        </div>
+        <div style="font-size:12px;color:var(--text);margin-top:3px">${escHtml(n.title)}</div>
+        ${n.reason ? `<div style="font-size:11px;color:var(--muted);margin-top:2px">💡 ${escHtml(n.reason)}</div>` : ''}
+      </div>`;
+    }).join('') || '<div class="empty">Son taramadan hisse haberi bekleniyor.</div>';
+  }
 
   renderRockets();
   renderKarneAndPortfolio();
@@ -533,8 +568,17 @@ function renderEquityCurve(curve, initial) {
 }
 
 function openDetail(sym) {
-  const s = (DATA.rockets || []).find(x => x.short === sym);
-  if (!s) return;
+  let s = (DATA.rockets || []).find(x => x.short === sym);
+  if (!s) {
+    const sn = (DATA.stock_news || []).find(x => x.symbol === sym);
+    if (!sn) return;
+    s = {
+      short: sn.symbol, price: sn.price || 0, change: sn.change || 0,
+      sector: 'NASDAQ', score: '-', risk_label: '', stop_loss: 0, breakout: 0, tp1: 0, tp2: 0,
+      news_verdict: sn.verdict, news_reason: sn.reason, latest_news: sn.title,
+      news_list: [{title: sn.title, age_hours: sn.age_hours, source: sn.source}]
+    };
+  }
   ACTIVE_STOCK = s;
   document.getElementById('mTitle').textContent = `${s.short} — $${fmt(s.price)} (${s.change>=0?'+':''}${s.change}%)`;
   document.getElementById('mSub').textContent = `${s.sector || 'NASDAQ'} · Skor ${s.score}/100 · ${s.risk_label || ''}`;
@@ -544,11 +588,17 @@ function openDetail(sym) {
     <span>🎯 TP1 <b class="green">$${fmt(s.tp1)}</b></span>
     <span>🚀 TP2 <b class="blue">$${fmt(s.tp2)}</b></span>
   `;
+  const newsItemsHtml = (s.news_list || []).map(ni => {
+    const aTxt = (ni.age_hours !== null && ni.age_hours !== undefined) ? `${Math.round(ni.age_hours)}s önce` : 'güncel';
+    const srcTxt = ni.source ? ` · ${escHtml(ni.source)}` : '';
+    return `<div style="font-size:11.5px;color:var(--text);padding:3px 0;border-bottom:1px solid rgba(30,41,59,0.5)">• <small style="color:var(--muted)">[${aTxt}${srcTxt}]</small> ${escHtml(ni.title)}</div>`;
+  }).join('');
   document.getElementById('mExtra').innerHTML =
     (s.analyst_target ? `<div>🏦 Wall Street Hedefi: <b class="${(s.analyst_upside_pct||0)>=0?'green':'red'}">$${fmt(s.analyst_target)} (${s.analyst_upside_pct>=0?'+':''}${s.analyst_upside_pct}%)</b>${s.inst_pct ? ' · Kurumsal: %'+s.inst_pct : ''}</div>` : '') +
-    (s.options ? `<div>📊 ${s.options}</div>` : '') +
-    (s.latest_news ? `<div>📰 ${s.latest_news}</div>` : '') +
-    (s.summary ? `<div style="margin-top:4px">🧠 ${s.summary}</div>` : '');
+    (s.options ? `<div>📊 ${escHtml(s.options)}</div>` : '') +
+    (s.news_verdict ? `<div style="margin-top:4px">📰 Haber Kararı: <b class="${s.news_verdict==='AL'?'green':(s.news_verdict==='UZAK_DUR'?'red':'gold')}">${escHtml(s.news_verdict)}</b>${s.news_reason ? ' — ' + escHtml(s.news_reason) : ''}</div>` : '') +
+    (newsItemsHtml ? `<div style="margin-top:4px">${newsItemsHtml}</div>` : (s.latest_news ? `<div>📰 ${escHtml(s.latest_news)}</div>` : '')) +
+    (s.summary ? `<div style="margin-top:6px">🧠 ${escHtml(s.summary)}</div>` : '');
 
   // Canlı TradingView Widget
   document.getElementById('tvContainer').innerHTML = `

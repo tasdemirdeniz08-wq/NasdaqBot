@@ -739,7 +739,7 @@ def _passes_news_gate(s, side="STOCK"):
             return False
         if not NEWS_GATE_ENABLED:
             return True
-        if verdict == "AL":
+        if verdict == "AL" or (side in ("STOCK", "CALL") and bool(s.get("pead_breakout"))):
             return True
         # Kırmızı bayrak / negatif haber YOKSA yalnızca elit kurum/hacim kopuşlarına (All-Weather) izin ver
         px = float(s.get("price") or 0)
@@ -836,10 +836,11 @@ def _create_option_trades(
             if s.get("clv") is not None and float(s["clv"]) < 0.60:
                 continue
             has_news = (str(s.get("news_verdict") or "").upper() == "AL" or s.get("news_catalyst") == "BULL")
+            has_pead = bool(s.get("pead_breakout"))
             sc = int(s.get("score", 0))
-            if not (sc >= 82 or (sc >= 76 and has_news)):
+            if not (sc >= 82 or (sc >= 76 and (has_news or has_pead))):
                 continue
-            rank = sc + (12 if has_news else 0) + max(0, int(s.get("news_strength") or 0)) + (8 if s.get("orb_breakout") else 0)
+            rank = sc + (12 if has_news else 0) + (10 if has_pead else 0) + max(0, int(s.get("news_strength") or 0)) + (8 if s.get("orb_breakout") else 0)
             opt_cands.append((rank, "CALL", s))
 
     if allow_puts and ALLOW_PUT_OPTIONS:
@@ -921,6 +922,8 @@ def _create_option_trades(
             tags.append("📰Haber-AL")
         elif s.get("news_catalyst"):
             tags.append("📰Haber")
+        if s.get("pead_breakout"):
+            tags.append("📈PEAD-Bilanço")
         if s.get("orb_breakout"):
             tags.append("🚀ORB")
 
@@ -1008,7 +1011,7 @@ def _create_plans(st, setups, fx, now, events, regime_scale=1.0, max_stk_cap=Non
             if (
                 s.get("score", 0) >= eff_min_score
                 or (
-                    (str(s.get("news_verdict") or "").upper() == "AL" or s.get("news_catalyst") == "BULL")
+                    (str(s.get("news_verdict") or "").upper() == "AL" or s.get("news_catalyst") == "BULL" or bool(s.get("pead_breakout")))
                     and s.get("score", 0) >= eff_min_score - 4
                 )
             )
@@ -1018,6 +1021,7 @@ def _create_plans(st, setups, fx, now, events, regime_scale=1.0, max_stk_cap=Non
         ],
         key=lambda x: (
             -(1 if (str(x.get("news_verdict") or "").upper() == "AL" or x.get("news_catalyst") == "BULL") else 0),
+            -(1 if x.get("pead_breakout") else 0),
             -int(x.get("news_strength") or 0),
             -(1 if x.get("orb_breakout") else 0),
             -int(x["score"]),
@@ -1098,6 +1102,8 @@ def _create_plans(st, setups, fx, now, events, regime_scale=1.0, max_stk_cap=Non
             tags.append("🎯Skor90+")
         if str(s.get("news_verdict") or "").upper() == "AL" or s.get("news_catalyst") == "BULL":
             tags.append("📰Haber-AL")
+        if s.get("pead_breakout"):
+            tags.append("📈PEAD-Bilanço")
 
         st["seq"] += 1
         pid = f"P{st['seq']}"
@@ -1126,6 +1132,8 @@ def _create_plans(st, setups, fx, now, events, regime_scale=1.0, max_stk_cap=Non
         extra_lines = []
         if s.get("orb_breakout"):
             extra_lines.append(f"🚀 ORB Açılış Kırılımı (>${s.get('orb_high')})")
+        if s.get("pead_breakout"):
+            extra_lines.append("📈 PEAD Bilanço Sonrası Kurumsal Dalga")
         if opt_d.get("summary"):
             extra_lines.append(f"📊 {opt_d['summary']}")
         if s.get("news_reason"):

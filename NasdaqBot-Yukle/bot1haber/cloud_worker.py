@@ -155,17 +155,23 @@ def send_chart_with_ai(setup, regime_label="NÖTR", chat_id=None):
             f"Haftalık `{h.get('decision','-')} ({h.get('score','-')})`"
         )
     earn_s = "\n⚠️ *UYARI: Yakın bilanço tarihi riski!*" if setup.get("earnings_warning") else ""
+    pead_s = "\n📈 *PEAD: Bilanço Sonrası Hacimli Kurumsal Dalga!*" if setup.get("pead_breakout") else ""
     nv = setup.get("news_verdict")
     nr = setup.get("news_reason")
-    news_s = ""
-    if nv or setup.get("latest_news"):
+    news_lines = []
+    if nv or nr or setup.get("latest_news"):
         lbl = f"{nv} — {nr}" if (nv and nr) else (nr or setup.get("latest_news", ""))
-        news_s = f"\n📰 *Haber Kararı:* `{setup.get('news_bias', nv or 'HABER')}` — _{lbl[:95]}_"
+        news_lines.append(f"📰 *Haber Kararı:* `{setup.get('news_bias', nv or 'HABER')}` — _{lbl[:95]}_")
+    for ni in (setup.get("news_list") or [])[:2]:
+        age_s = f"{int(round(ni['age_hours']))}s" if ni.get("age_hours") is not None else "yeni"
+        src_s = ni.get("source") or "Haber"
+        news_lines.append(f"  • `[{age_s} · {src_s}]` _{str(ni.get('title',''))[:82]}_")
+    news_s = ("\n" + "\n".join(news_lines)) if news_lines else ""
     caption = (
         f"📊 *{setup['short']}* — Skor `{setup['score']}/100` ({setup['decision']}) | {risk_lbl}\n"
         f"💰 Fiyat: `{c}{setup['price']}` ({setup['change']:+.2f}%){vwap_s}\n"
-        f"⚡ Kırılım: `{c}{setup['breakout']}` | 🛡️ Destek: `{c}{setup['entry_1']}`\n"
-        f"🛑 Stop: `{c}{setup['stop_loss']}` (-%{setup['risk_pct']}) | 🎯 TP1 `{c}{setup['tp1']}` / TP2 `{c}{setup['tp2']}`{hz_line}{news_s}{earn_s}\n\n"
+        f"⚡ Kırılım: `{c}{setup.get('swing_breakout') or setup['breakout']}` | 🛡️ Destek: `{c}{setup['entry_1']}`\n"
+        f"🛑 Stop: `{c}{setup['stop_loss']}` (-%{setup['risk_pct']}) | 🎯 TP1 `{c}{setup['tp1']}` / TP2 `{c}{setup['tp2']}`{hz_line}{pead_s}{news_s}{earn_s}\n\n"
         f"🤖 *AI Analizi:*\n{ai_txt}\n\n"
         f"_Yatırım tavsiyesi değildir._"
     )
@@ -423,8 +429,42 @@ def export_dashboard_json(setups, market_open, market_status, regime, paper_trad
                 "news_strength": s.get("news_strength", 0),
                 "news_veto": bool(s.get("news_veto")),
                 "news_count_72h": int(s.get("news_count_72h", 0) or 0),
+                "news_list": s.get("news_list", []),
+                "pead_breakout": bool(s.get("pead_breakout")),
+                "swing_breakout": s.get("swing_breakout") or s.get("breakout"),
                 "summary": s.get("summary", ""),
             })
+
+        stock_news = []
+        seen_sn = set()
+        news_pool = sorted(
+            [s for s in setups if s.get("latest_news")],
+            key=lambda x: (
+                -(2 if x.get("news_verdict") == "AL" else (1 if x.get("news_verdict") == "UZAK_DUR" else 0)),
+                -(1 if x.get("pead_breakout") else 0),
+                -int(x.get("score") or 0),
+            ),
+        )
+        for s in news_pool:
+            sym = s.get("short") or s.get("symbol")
+            if not sym or sym in seen_sn:
+                continue
+            seen_sn.add(sym)
+            top_item = (s.get("news_list") or [{}])[0]
+            stock_news.append({
+                "symbol": sym,
+                "price": s.get("price"),
+                "change": s.get("change", 0),
+                "verdict": s.get("news_verdict", "BEKLE"),
+                "bias": s.get("news_bias", ""),
+                "reason": s.get("news_reason", ""),
+                "title": top_item.get("title") or s.get("latest_news", ""),
+                "age_hours": top_item.get("age_hours"),
+                "source": top_item.get("source", ""),
+                "pead": bool(s.get("pead_breakout")),
+            })
+            if len(stock_news) >= 15:
+                break
 
         payload = {
             "updated_tr": datetime.now(TR_TZ).strftime("%d.%m.%Y %H:%M"),
@@ -439,6 +479,7 @@ def export_dashboard_json(setups, market_open, market_status, regime, paper_trad
             "radar": radar,
             "macro": server.get_macro_calendar(),
             "rockets": rockets,
+            "stock_news": stock_news,
             "movers": server.get_live_nasdaq_movers(limit=10),
             "gappers": server.get_premarket_gappers(limit=10),
             "paper": dash,
@@ -513,6 +554,8 @@ def build_15min_bulletin(setups, market_open, market_status, regime, paper_summa
         badges = []
         if s.get("early_rocket"):
             badges.append("🚀ERKEN-ROKET")
+        if s.get("pead_breakout"):
+            badges.append("📈PEAD")
         if s.get("orb_breakout"):
             badges.append("🚀ORB")
         if s.get("oversold_bounce"):
@@ -530,10 +573,13 @@ def build_15min_bulletin(setups, market_open, market_status, regime, paper_summa
         hz_s = f" | 3V: G`{hz.get('gunluk',{}).get('score','-')}`/2-3G`{hz.get('swing_2_3',{}).get('score','-')}`/H`{hz.get('haftalik',{}).get('score','-')}`" if hz else ""
         risk_lbl = s.get("risk_label", "")
         opt_txt = f"\n   📊 {s['options']['summary']}" if s.get("options") and s["options"].get("summary") else ""
+        nv = s.get("news_verdict") or ""
+        n_head = s.get("news_reason") or s.get("latest_news") or ""
+        news_txt = f"\n   📰 `{nv or 'HABER'}`: _{str(n_head)[:78]}_" if n_head else ""
         lines.append(
             f"*{i}. {s['short']}* ({s.get('sector', 'NASDAQ')}) — Skor `{s['score']}/100` · {risk_lbl}{badge_s}\n"
             f"   💰 `{c}{s['price']}` ({s['change']:+.2f}%){vwap_s}{hz_s}\n"
-            f"   🛑 Stop `{c}{s['stop_loss']}` (-%{s['risk_pct']}) | 🎯 TP1 `{c}{s['tp1']}` / TP2 `{c}{s['tp2']}`{opt_txt}"
+            f"   🛑 Stop `{c}{s['stop_loss']}` (-%{s['risk_pct']}) | 🎯 TP1 `{c}{s['tp1']}` / TP2 `{c}{s['tp2']}`{opt_txt}{news_txt}"
         )
 
     if "PRE-MARKET" in market_status:
@@ -560,8 +606,54 @@ def build_15min_bulletin(setups, market_open, market_status, regime, paper_summa
             f"💸 Komisyon: `-{paper_summary['commissions']:.2f}$`"
         )
 
-    lines.append("\n💬 `/analiz NVDA` · `/karne` · `/hesap NVDA 500` · `/dusukrisk` · `/help`")
+    lines.append("\n💬 `/analiz NVDA` · `/haber NVDA` · `/karne` · `/hesap NVDA 500` · `/help`")
     lines.append("_Yatırım tavsiyesi değildir._")
+    return "\n".join(lines)
+
+
+def build_stock_news_message(symbol=None, setups=None):
+    """Hisselere özel son dakika haberlerini ve botun AL/BEKLE/UZAK_DUR kararını Telegram için formatlar."""
+    sym = str(symbol or "").strip().upper().replace("$", "")
+    if sym:
+        items = server._fetch_stock_news(sym, max_age_hours=72, max_items=5)
+        dec = chart_ai.evaluate_news_trade_decision(sym, items)
+        v = dec.get("verdict", "BEKLE")
+        icon = "🟢" if v == "AL" else ("🔴" if v == "UZAK_DUR" else "🟡")
+        lines = [
+            f"📰 *{sym} — CANLI HABER & KARAR ANALİZİ*",
+            f"{icon} Karar: *{v}* (`{dec.get('source', '-')}` · Son 72s: `{dec.get('fresh_count', 0)}` taze haber)",
+            f"💡 Gerekçe: _{dec.get('reason', '-')}_\n",
+        ]
+        if items:
+            for idx, it in enumerate(items[:5], 1):
+                age_s = f"{int(round(it['age_hours']))}s önce" if it.get("age_hours") is not None else "güncel"
+                src_s = it.get("source") or "Haber"
+                lines.append(f"{idx}. `[{age_s} · {src_s}]` {it['title'][:105]}")
+        else:
+            lines.append("_Son 72 saatte hisseye özel taze haber bulunamadı._")
+        lines.append(f"\n📊 Grafik için: `/analiz {sym}`")
+        return "\n".join(lines)
+
+    pool = [s for s in (setups or []) if s.get("latest_news")]
+    pool.sort(key=lambda x: (
+        -(2 if x.get("news_verdict") == "AL" else (1 if x.get("news_verdict") == "UZAK_DUR" else 0)),
+        -(1 if x.get("pead_breakout") else 0),
+        -int(x.get("score") or 0),
+    ))
+    if not pool:
+        return "📰 *CANLI HİSSE HABERLERİ*\nHenüz taranmış hisse haberi yok. Örnek kullanım: `/haber NVDA`"
+    lines = ["📰 *ÖNE ÇIKAN HİSSE HABERLERİ & BOT KARARLARI*\n"]
+    for s in pool[:8]:
+        v = s.get("news_verdict") or "BEKLE"
+        ic = "🟢" if v == "AL" else ("🔴" if v == "UZAK_DUR" else "🟡")
+        pead = " 📈PEAD" if s.get("pead_breakout") else ""
+        rsn = s.get("news_reason") or s.get("latest_news") or ""
+        lines.append(
+            f"{ic} *{s['short']}* (`${s['price']}` · `{s['change']:+.1f}%`{pead}) → *{v}*\n"
+            f"   🗞️ _{str(s['latest_news'])[:88]}_\n"
+            f"   💡 `{str(rsn)[:85]}`"
+        )
+    lines.append("\n🔍 Tek hisse detayı için: `/haber NVDA` veya `/haber AAPL`")
     return "\n".join(lines)
 
 
@@ -569,6 +661,7 @@ def build_help_message():
     return (
         "🤖 *NASDAQ BOT KOMUT LİSTESİ (OPT Tarzı · 7/24 Bulut)*\n\n"
         "• `/analiz XLAB` veya `/grafik NVDA` — Mum grafiği (PNG) + 3 Vade + Risk + Groq AI analizi\n"
+        "• `/haber` veya `/haber NVDA` — 📰 Hisselere özel taze haberler ve AL/BEKLE/VETO kararı\n"
         "• `/karne` — Şeffaf Sinyal Karnesi (kazanma oranı, rekor hisseler, rozet performansı)\n"
         "• `/tuyo XLAB` — 🕵️ Tüyo Kontrolü (Yalan Makinesi: grafik + 5 noktalı tuzak analizi)\n"
         "• `/hesap NVDA 500` — \"Ne Kazandırır?\" net kazanç/kayıp hesaplayıcı (komisyon dahil)\n"
@@ -813,6 +906,8 @@ def process_telegram_commands(state, setups, market_open, market_status, regime,
                     continue
                 else:
                     reply = f"❌ `{arg}` için NASDAQ verisi bulunamadı."
+        elif cmd in ("/haber", "/haberler", "/news"):
+            reply = build_stock_news_message(symbol=arg or None, setups=setups)
         elif cmd in ("/analiz", "/grafik", "/fiyat", "/hisse"):
             if not arg:
                 reply = "Kullanım: `/analiz XLAB` veya `/grafik NVDA`"
