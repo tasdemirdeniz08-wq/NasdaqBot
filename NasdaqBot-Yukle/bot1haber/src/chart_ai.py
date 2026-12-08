@@ -10,6 +10,55 @@ import tempfile
 import requests
 
 
+DEFAULT_GROQ_MODEL = "qwen/qwen3.8-27b"
+DEFAULT_GROQ_FAST_MODEL = "qwen/qwen3.8-27b"
+GROQ_FALLBACK_MODELS = ("qwen/qwen3.8-27b", "openai/gpt-oss-20b", "openai/gpt-oss-120b")
+
+
+def _groq_chat(prompt, fast=False, max_tokens=260, temperature=0.1, timeout=14, label="AI"):
+    """Groq OpenAI-uyumlu API'ye istek atar; model emekli/404 olursa otomatik aktif yedek modellere geçer."""
+    api_key = os.getenv("GROQ_API_KEY", "").strip()
+    if not api_key or not prompt:
+        return None
+
+    env_m = os.getenv("GROQ_FAST_MODEL" if fast else "GROQ_MODEL", "").strip()
+    models = []
+    for m in ([env_m] if env_m else []) + list(GROQ_FALLBACK_MODELS):
+        if m and m not in models:
+            models.append(m)
+
+    for m in models:
+        payload = {
+            "model": m,
+            "messages": [{"role": "user", "content": prompt}],
+            "temperature": temperature,
+            "max_tokens": max(max_tokens, 450) if "gpt-oss" in m else max_tokens,
+        }
+        if "gpt-oss" in m:
+            payload["reasoning_effort"] = "low"
+        try:
+            r = requests.post(
+                "https://api.groq.com/openai/v1/chat/completions",
+                headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+                json=payload,
+                timeout=timeout,
+            )
+            if r.status_code == 200:
+                content = (r.json()["choices"][0]["message"].get("content") or "").strip()
+                content = re.sub(r"<think>.*?</think>", "", content, flags=re.IGNORECASE | re.DOTALL).strip()
+                if content:
+                    return content
+                continue
+            print(f"Groq HTTP {r.status_code} ({label}/{m}): {r.text[:140]}")
+            if r.status_code in (400, 404, 429):
+                continue
+            break
+        except Exception as e:
+            print(f"Groq AI error ({label}/{m}): {e}")
+            continue
+    return None
+
+
 def generate_ai_commentary(setup, regime_label="NÖTR"):
     """Groq API ile kısa, gerçekçi Türkçe günlük al-sat (day-trade) AI değerlendirmesi üretir."""
     api_key = os.getenv("GROQ_API_KEY", "").strip()
@@ -35,27 +84,9 @@ def generate_ai_commentary(setup, regime_label="NÖTR"):
         f"Format:\n• Görünüm: ...\n• Haber/Akış: ...\n• Risk Notu: ..."
     )
 
-    try:
-        r = requests.post(
-            "https://api.groq.com/openai/v1/chat/completions",
-            headers={
-                "Authorization": f"Bearer {api_key}",
-                "Content-Type": "application/json",
-            },
-            json={
-                "model": os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile"),
-                "messages": [{"role": "user", "content": prompt}],
-                "temperature": 0.3,
-                "max_tokens": 220,
-            },
-            timeout=15,
-        )
-        if r.status_code == 200:
-            content = r.json()["choices"][0]["message"]["content"].strip()
-            if content:
-                return content
-    except Exception as e:
-        print(f"Groq AI error: {e}")
+    content = _groq_chat(prompt, fast=False, max_tokens=260, temperature=0.3, timeout=15, label=setup.get("short", "COMMENT"))
+    if content:
+        return content
 
     return _fallback_commentary(setup, regime_label)
 
@@ -70,27 +101,14 @@ def classify_news_with_ai(symbol, headlines):
         f"{symbol} hissesi için şu haber başlıklarının toplam hisse fiyatına etkisi nedir? "
         f"Sadece tek kelime cevap ver: POZITIF, NEGATIF veya NOTR.\n{joined}"
     )
-    try:
-        r = requests.post(
-            "https://api.groq.com/openai/v1/chat/completions",
-            headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
-            json={
-                "model": os.getenv("GROQ_FAST_MODEL", "llama-3.1-8b-instant"),
-                "messages": [{"role": "user", "content": prompt}],
-                "temperature": 0.0,
-                "max_tokens": 10,
-            },
-            timeout=10,
-        )
-        if r.status_code == 200:
-            ans = r.json()["choices"][0]["message"]["content"].strip().upper()
-            if "POZITIF" in ans or "POZİTİF" in ans:
-                return 1, "POZİTİF"
-            if "NEGATIF" in ans or "NEGATİF" in ans:
-                return -1, "NEGATİF"
-            return 0, "NÖTR"
-    except Exception:
-        pass
+    ans = _groq_chat(prompt, fast=True, max_tokens=20, temperature=0.0, timeout=10, label=symbol)
+    if ans:
+        up = ans.upper()
+        if "POZITIF" in up or "POZİTİF" in up:
+            return 1, "POZİTİF"
+        if "NEGATIF" in up or "NEGATİF" in up:
+            return -1, "NEGATİF"
+        return 0, "NÖTR"
     return None
 
 
@@ -220,20 +238,9 @@ def evaluate_news_trade_decision(symbol, news_items, setup_context=None):
             f'{{"verdict": "AL" | "BEKLE" | "UZAK_DUR", "strength": -10..10, "reason": "Kısa 1 cümle Türkçe gerekçe (maks 95 karakter)"}}'
             f"{ctx_line}\nHaberler:\n" + "\n".join(lines)
         )
-        try:
-            r = requests.post(
-                "https://api.groq.com/openai/v1/chat/completions",
-                headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
-                json={
-                    "model": os.getenv("GROQ_FAST_MODEL", "llama-3.1-8b-instant"),
-                    "messages": [{"role": "user", "content": prompt}],
-                    "temperature": 0.0,
-                    "max_tokens": 160,
-                },
-                timeout=12,
-            )
-            if r.status_code == 200:
-                raw = r.json()["choices"][0]["message"]["content"].strip()
+        raw = _groq_chat(prompt, fast=True, max_tokens=220, temperature=0.0, timeout=12, label=symbol)
+        if raw:
+            try:
                 cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw, flags=re.IGNORECASE | re.DOTALL).strip()
                 m = re.search(r"\{.*\}", cleaned, flags=re.DOTALL)
                 if m:
@@ -253,10 +260,8 @@ def evaluate_news_trade_decision(symbol, news_items, setup_context=None):
                         st_val = min(st_val, 3)
                         reason_txt = (reason_txt[:85] + " (taze haber yok, >72s)").strip()
                     return _format_news_verdict(v, st_val, reason_txt, len(fresh_items), "AI")
-            else:
-                print(f"Groq news HTTP {r.status_code} ({symbol}): {r.text[:140]}")
-        except Exception as e:
-            print(f"Groq news verdict fallback ({symbol}): {e}")
+            except Exception as e:
+                print(f"Groq news JSON parse fallback ({symbol}): {e}")
 
     # 3) Akıllı Katalizör Yedek Motoru (GROQ yoksa veya API hatasında)
     non_clickbait_fresh = []
@@ -316,24 +321,9 @@ def generate_weekly_ai_autopsy(recent_closed, stats):
         + "\n".join(lines)
         + "\nFormat:\n• En İyi Çalışan: ...\n• Zayıf Nokta: ...\n• Risk/Komisyon Notu: ...\n• Haftaya Öneri: ..."
     )
-    try:
-        r = requests.post(
-            "https://api.groq.com/openai/v1/chat/completions",
-            headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
-            json={
-                "model": os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile"),
-                "messages": [{"role": "user", "content": prompt}],
-                "temperature": 0.3,
-                "max_tokens": 240,
-            },
-            timeout=15,
-        )
-        if r.status_code == 200:
-            txt = r.json()["choices"][0]["message"]["content"].strip()
-            if txt:
-                return "\n\n🧠 *HAFTALIK GROQ AI FON YÖNETİCİSİ OTOPSİSİ:*\n" + txt
-    except Exception as e:
-        print(f"Weekly AI autopsy error: {e}")
+    txt = _groq_chat(prompt, fast=False, max_tokens=280, temperature=0.3, timeout=15, label="WEEKLY_AUTOPSY")
+    if txt:
+        return "\n\n🧠 *HAFTALIK GROQ AI FON YÖNETİCİSİ OTOPSİSİ:*\n" + txt
     return ""
 
 
