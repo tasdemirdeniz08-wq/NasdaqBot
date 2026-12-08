@@ -660,7 +660,7 @@ def _create_rocket_slot(st, setups, fx, now, events, regime_scale=1.0, max_activ
     for s in setups:
         if not s.get("enriched") or not s.get("early_rocket") or s.get("earnings_warning"):
             continue
-        if not _passes_news_gate(s, side="STOCK"):
+        if not _passes_news_gate(s, side="ROCKET"):
             continue
         sym = s["symbol"]
         if sym in held_underlyings or (now - st["cooldown"].get(sym, 0) < COOLDOWN_AFTER_CLOSE):
@@ -668,18 +668,19 @@ def _create_rocket_slot(st, setups, fx, now, events, regime_scale=1.0, max_activ
         price = float(s.get("price") or 0)
         ch = float(s.get("change") or 0)
         rvol = float(s.get("vol_ratio") or 0)
-        if price < 2.0 or not (8.0 <= ch <= 35.0) or rvol < 4.0:
+        if price < 2.0 or not (8.0 <= ch <= 38.0) or rvol < 4.0:
             continue
         if s.get("vwap") and price < float(s["vwap"]):
             continue
         if s.get("clv") is not None and float(s["clv"]) < 0.65:
             continue
-        cands.append((int(s.get("news_strength") or 0), rvol, ch, s))
+        is_al = 1 if (str(s.get("news_verdict") or "").upper() == "AL" or s.get("news_catalyst") == "BULL") else 0
+        cands.append((is_al, float(s.get("dollar_vol") or 0), rvol, ch, s))
 
     if not cands:
         return
-    cands.sort(key=lambda x: (-x[0], -x[1], -x[2]))
-    s = cands[0][3]
+    cands.sort(key=lambda x: (-x[0], -x[1], -x[2], -x[3]))
+    s = cands[0][4]
     price = float(s["price"])
     stop = round(price * 0.92, 4)
     tp1 = round(price * 1.20, 4)
@@ -688,15 +689,17 @@ def _create_rocket_slot(st, setups, fx, now, events, regime_scale=1.0, max_activ
 
     st["seq"] += 1
     pid = f"R{st['seq']}"
+    nv = str(s.get("news_verdict") or ("AL" if s.get("news_catalyst") == "BULL" else "")).upper()
+    rkt_tag = "📰Haber-AL" if nv == "AL" else "⚡Hacim-Patlama"
     plan = {
         "id": pid, "symbol": s["symbol"], "short": s["short"], "category": s["category"],
         "sector": s.get("sector", "NASDAQ"), "currency": s["currency"],
         "tv_symbol": s.get("tv_symbol", ""), "score": s["score"],
-        "tags": ["🚀ErkenRoket", "📰Haber-AL"], "is_rocket": True,
+        "tags": ["🚀ErkenRoket", rkt_tag], "is_rocket": True,
         "created": int(now), "expires": int(now + PLAN_TTL_DEFAULT), "price_at_plan": price,
         "stop": stop, "tp1": tp1, "tp2": tp2, "tp3": tp3,
         "reserved": round(budget, 4), "budget": round(budget, 2),
-        "news_verdict": s.get("news_verdict", "AL" if s.get("news_catalyst") == "BULL" else ""),
+        "news_verdict": nv,
         "news_reason": s.get("news_reason", ""),
         "latest_news": s.get("latest_news", ""),
         "tiers": [{"kind": "market", "price": price, "usd": round(budget, 4), "filled": False}],
@@ -731,23 +734,46 @@ def _passes_news_gate(s, side="STOCK"):
         else:
             verdict = "BEKLE"
 
-    if side in ("STOCK", "CALL"):
+    if side in ("STOCK", "CALL", "ROCKET"):
         if veto or verdict == "UZAK_DUR" or "NEGATİF" in nb or "NEGATIF" in nb:
             return False
-        if NEWS_GATE_ENABLED:
-            if side == "CALL" and NEWS_STRICT_OPTIONS:
-                return verdict == "AL"
-            if side == "STOCK" and NEWS_STRICT_STOCKS:
-                return verdict == "AL"
+        if not NEWS_GATE_ENABLED:
+            return True
+        if verdict == "AL":
+            return True
+        # Kırmızı bayrak / negatif haber YOKSA yalnızca elit kurum/hacim kopuşlarına (All-Weather) izin ver
+        px = float(s.get("price") or 0)
+        vwap = float(s.get("vwap") or 0)
+        above_vwap = (vwap <= 0) or (px >= vwap)
+        sc = int(s.get("score") or 0)
+        rvol = float(s.get("vol_ratio") or 0)
+        dvol = float(s.get("dollar_vol") or 0)
+        clv = s.get("clv")
+        if side == "CALL":
+            if NEWS_STRICT_OPTIONS and os.getenv("PAPER_NEWS_STRICT_OPTIONS", "1") == "2":
+                return False
             return (
-                verdict == "AL"
-                or (
-                    int(s.get("score") or 0) >= 88
-                    and bool(s.get("orb_breakout"))
-                    and bool(s.get("rs_leader"))
-                )
+                sc >= 86
+                and bool(s.get("rs_leader"))
+                and above_vwap
+                and (bool(s.get("orb_breakout")) or rvol >= 1.8)
             )
-        return True
+        if side == "ROCKET":
+            return (
+                rvol >= 5.0
+                and dvol >= 5_000_000
+                and above_vwap
+                and (clv is None or float(clv) >= 0.70)
+            )
+        # side == "STOCK"
+        if NEWS_STRICT_STOCKS and os.getenv("PAPER_NEWS_STRICT_STOCKS", "1") == "2":
+            return False
+        return (
+            sc >= 86
+            and bool(s.get("rs_leader"))
+            and rvol >= 1.5
+            and above_vwap
+        )
 
     if side == "PUT":
         if verdict == "AL" or "POZİTİF" in nb or "POZITIF" in nb:
@@ -1449,6 +1475,7 @@ def process_scan(
     allow_new_entries=True, extended_hours=False,
     allow_put_entries=False, option_quotes=None, option_selector=None,
     max_active_exposure_frac=None, max_opt_slots=None, max_stk_slots=None,
+    allow_rocket_entries=None,
 ):
     """Her tarama sonrası çağrılır: borsa açıksa hisse+opsiyon pozisyonlarını yönetir ve yeni giriş açar."""
     global _active_slip
@@ -1500,26 +1527,33 @@ def process_scan(
                         f"Bugün yeni alım durduruldu; açık pozisyonların stop/TP takibi devam eder."
                     )
                     _log(st, f"DEVRE KESİCİ AKTİF ({day_ret*100:.2f}%)")
-            elif now >= float(st.get("pause_until", 0) or 0) and (allow_new_entries or (allow_put_entries and ALLOW_PUT_OPTIONS)):
+            elif now >= float(st.get("pause_until", 0) or 0) and (
+                allow_new_entries
+                or bool(allow_rocket_entries if allow_rocket_entries is not None else allow_new_entries)
+                or (allow_put_entries and ALLOW_PUT_OPTIONS)
+            ):
+                eff_rkt = bool(allow_new_entries if allow_rocket_entries is None else allow_rocket_entries)
                 # 1) Önce IV-filtreli CALL (ve sadece izinli ise PUT) Opsiyon fırsatları
-                if option_selector:
+                if option_selector and (allow_new_entries or (allow_put_entries and ALLOW_PUT_OPTIONS)):
                     _create_option_trades(
                         st, setups, fx, now, events, option_selector,
                         allow_calls=allow_new_entries, allow_puts=(allow_put_entries and ALLOW_PUT_OPTIONS),
                         regime_scale=regime_scale, max_opt_cap=max_opt_slots,
                         max_active_exposure_frac=max_active_exposure_frac,
                     )
-                # 2) Ardından ana trend teyitli (EMA20>=EMA50) NASDAQ Hisse planları + kalan aktif boşlukta Haberli Erken Roket
+                # 2) Ardından ana trend teyitli (EMA20>=EMA50) NASDAQ Hisse planları + kalan aktif boşlukta Erken Roket
                 if allow_new_entries:
                     _create_plans(
                         st, setups, fx, now, events, regime_scale=regime_scale,
                         max_stk_cap=max_stk_slots, max_active_exposure_frac=max_active_exposure_frac,
                     )
-                    if ROCKET_SLOT_ENABLED:
-                        _create_rocket_slot(
-                            st, setups, fx, now, events,
-                            regime_scale=regime_scale, max_active_exposure_frac=max_active_exposure_frac,
-                        )
+                if ROCKET_SLOT_ENABLED and (allow_new_entries or eff_rkt):
+                    _create_rocket_slot(
+                        st, setups, fx, now, events,
+                        regime_scale=(regime_scale if allow_new_entries else min(float(regime_scale or 1.0), 0.75)),
+                        max_active_exposure_frac=max_active_exposure_frac,
+                    )
+                if allow_new_entries or eff_rkt:
                     _process_plans(st, prices, fx, now, events)
 
         equity = _equity(st, fx)
@@ -1616,12 +1650,15 @@ def process_core_etf_scan(
             st["day_start_equity"] = _equity(st, fx)
 
         if can_execute:
+            held_map = {p["symbol"]: p for p in st["positions"] if p.get("is_core_etf")}
             last_reb = float(st.get("last_core_rebalance", 0) or 0)
             last_wk = float(st.get("last_core_weekly_check", 0) or 0)
-            due_rebalance = (last_reb == 0) or ((now - last_reb) >= CORE_REBALANCE_DAYS * 86400)
+            due_rebalance = (
+                (last_reb == 0)
+                or (len(held_map) == 0 and (now - last_reb) >= 86400)
+                or ((now - last_reb) >= CORE_REBALANCE_DAYS * 86400)
+            )
             due_weekly = (not due_rebalance) and ((now - last_wk) >= CORE_WEEKLY_CHECK_DAYS * 86400)
-
-            held_map = {p["symbol"]: p for p in st["positions"] if p.get("is_core_etf")}
 
             if due_rebalance:
                 targets = []

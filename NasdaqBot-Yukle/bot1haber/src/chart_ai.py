@@ -107,6 +107,8 @@ _RED_FLAG_NEWS = (
 _CLICKBAIT_NEWS = (
     "stocks to watch", "should you buy", "is it a buy", "millionaire",
     "top 3", "top 5", "best stocks", "motley fool", "what to know", "here's why", "market recap",
+    "beats the industry", "beats the market", "beats the s&p", "stocks to buy",
+    "unusual volume movers", "top us stock gainers", "penny stock surges",
 )
 
 _POS_CATALYST_PHRASES = (
@@ -251,6 +253,8 @@ def evaluate_news_trade_decision(symbol, news_items, setup_context=None):
                         st_val = min(st_val, 3)
                         reason_txt = (reason_txt[:85] + " (taze haber yok, >72s)").strip()
                     return _format_news_verdict(v, st_val, reason_txt, len(fresh_items), "AI")
+            else:
+                print(f"Groq news HTTP {r.status_code} ({symbol}): {r.text[:140]}")
         except Exception as e:
             print(f"Groq news verdict fallback ({symbol}): {e}")
 
@@ -262,6 +266,7 @@ def evaluate_news_trade_decision(symbol, news_items, setup_context=None):
             continue
         non_clickbait_fresh.append(it)
 
+    sym_low = str(symbol or "").strip().lower()
     pos_hits = 0
     neg_hits = 0
     pos_title = ""
@@ -269,6 +274,9 @@ def evaluate_news_trade_decision(symbol, news_items, setup_context=None):
     for it in non_clickbait_fresh:
         low = it["title"].lower()
         p_cnt = sum(1 for kw in _POS_CATALYST_PHRASES if kw in low)
+        # Rakip/alakasız şirket başlıklarında sembol geçmiyorsa tek kelimelik zayıf eşleşmeyi sayma
+        if p_cnt == 1 and sym_low and (sym_low not in low):
+            p_cnt = 0
         n_cnt = sum(1 for kw in _NEG_CATALYST_PHRASES if kw in low)
         if p_cnt > 0 and not pos_title:
             pos_title = it["title"]

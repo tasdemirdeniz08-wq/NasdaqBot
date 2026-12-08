@@ -1574,27 +1574,39 @@ def evaluate_entry_shield(regime, market_status, radar=None, macro=None, now_dt=
     1) Oturmuş Ana Seans penceresi (09:45-15:50 NY; Cuma 14:30) ve ABD tatil kontrolü
     2) Ayı / Yüksek Risk rejimi (scale <= 0.50)
     3) Gün içi sert NDX satışı (ndx_chg <= -1.20%)
-    4) Piyasa genişliği zayıflığı (yükselen oranı < %35)
+    4) Akıllı piyasa genişliği: < %22 tam kilit; %22-%35 arası NDX >= 0% ise seçici mod, NDX < 0% ise kilit
     5) Kritik ABD makro volatilite penceresi (FOMC/CPI/NFP)
+    6) allow_rocket: Normal RTH saatinde (makro şok dışı) piyasa kötü olsa bile kopmuş yüksek hacimli roketlere küçük bilet izni
     """
     reasons = []
-    if not is_entry_window_open(now_dt=now_dt):
+    session_ok = is_entry_window_open(now_dt=now_dt)
+    if not session_ok:
         reasons.append(f"Oturmuş Seans Dışı ({market_status})")
     reg = regime or {}
     if float(reg.get("scale", 1.0) or 1.0) <= 0.50:
         reasons.append(f"Ayı Rejimi Kalkanı ({reg.get('label', 'AYI')})")
-    if float(reg.get("ndx_chg", 0.0) or 0.0) <= -1.20:
-        reasons.append(f"Gün İçi NDX Satış Kalkanı ({float(reg.get('ndx_chg', 0.0)):+.2f}%)")
+    ndx_chg = float(reg.get("ndx_chg", 0.0) or 0.0)
+    if ndx_chg <= -1.20:
+        reasons.append(f"Gün İçi NDX Satış Kalkanı ({ndx_chg:+.2f}%)")
     rad = radar if radar is not None else get_market_radar()
     adv = int((rad or {}).get("advancing", 0) or 0)
     dec = int((rad or {}).get("declining", 0) or 0)
+    selective_mode = False
     if (adv + dec) >= 500:
         breadth = adv / float(adv + dec)
-        if breadth < 0.35:
-            reasons.append(f"Zayıf Piyasa Genişliği (%{breadth * 100:.0f} yükselen)")
-    if bool((macro or {}).get("high_vol_alert")):
+        if breadth < 0.22 or (breadth < 0.35 and ndx_chg < 0.0):
+            reasons.append(f"Zayıf Piyasa Genişliği (%{breadth * 100:.0f} yükselen, NDX {ndx_chg:+.2f}%)")
+        elif breadth < 0.35 and ndx_chg >= 0.0:
+            selective_mode = True
+    macro_block = bool((macro or {}).get("high_vol_alert"))
+    if macro_block:
         reasons.append("Makro Volatilite Penceresi (FOMC/CPI/NFP)")
-    return {"allowed": len(reasons) == 0, "reasons": reasons}
+    return {
+        "allowed": len(reasons) == 0,
+        "reasons": reasons,
+        "selective_mode": selective_mode,
+        "allow_rocket": bool(session_ok and (not macro_block)),
+    }
 
 
 CORE_ETF_UNIVERSE = ("QQQ", "SMH", "GLD")
@@ -1857,15 +1869,18 @@ def _get_us_500_assets(extra_symbols=None):
     seen = set()
     ordered = []
 
-    def _add(sym):
+    def _add(sym, allow_units=False):
         s = str(sym or "").strip().upper()
         if s and s.isalpha() and 1 <= len(s) <= 5 and s not in seen:
+            # 5 harfli Unit/Warrant/Right hisselerini (ör. BTSGU, XYZUW) genel taramadan ele
+            if not allow_units and len(s) == 5 and s[-1] in ("U", "W", "R"):
+                return
             seen.add(s)
             ordered.append(s)
 
     # 0) Açık pozisyon / bekleyen plan hisseleri varsa kesinlikle dahil et
     for s in (extra_symbols or []):
-        _add(s)
+        _add(s, allow_units=True)
 
     # 1) NASDAQ 100 çekirdek
     for s in NASDAQ100_TICKERS:
@@ -2276,11 +2291,11 @@ def _compute_setup_from_df(df, meta):
         and (not overextended)
     )
 
-    # 🚀 ERKEN ROKET ADAYI (likit + CLV güçlü + +%8..+%35 erken aşama; haber AL onayı ile işlem açar)
+    # 🚀 ERKEN ROKET ADAYI (likit + CLV güçlü + +%8..+%38 erken aşama)
     early_rocket = (
         MIN_DAYTRADE_PRICE <= price <= 50.0
         and vol_ratio >= 4.0
-        and 8.0 <= change_pct <= 35.0
+        and 8.0 <= change_pct <= 38.0
         and (avg_dollar_vol == 0 or avg_dollar_vol >= 3_000_000)
         and price > ema20
         and clv >= 0.65
@@ -3021,7 +3036,10 @@ def _enrich_with_options_and_news(setups, top_n=22, priority_symbols=None):
     allow_puts = os.getenv("PAPER_ALLOW_PUTS", "0") == "1"
     prio_set = {str(x).upper() for x in (priority_symbols or []) if x}
     prio_list = [s for s in setups if s["symbol"].upper() in prio_set]
-    rocket_list = [s for s in setups if s.get("early_rocket")][:3]
+    rocket_list = sorted(
+        [s for s in setups if s.get("early_rocket")],
+        key=lambda x: (-float(x.get("dollar_vol") or 0), -float(x.get("vol_ratio") or 0)),
+    )[:5]
     bull_list = [s for s in setups if s.get("tradeable", True)]
 
     if allow_puts:

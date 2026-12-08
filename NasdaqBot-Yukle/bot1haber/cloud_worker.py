@@ -979,12 +979,14 @@ def main():
             is_hybrid = (_pt.PAPER_STRATEGY == "hybrid")
             allow_puts = bool(server.is_entry_window_open() and (not macro.get("high_vol_alert")) and float(regime.get("ndx_chg", 0) or 0) < 1.2)
             opt_selector = server.select_best_option_contract if _pt.PAPER_STRATEGY in ("hybrid", "stocks_options") else None
+            eff_scale = min(float(regime.get("scale", 1.0) or 1.0), 0.70) if shield.get("selective_mode") else float(regime.get("scale", 1.0) or 1.0)
             res = _pt.process_scan(
                 setups,
                 notify=send_telegram,
                 market_open=market_open,
-                regime_scale=regime.get("scale", 1.0),
+                regime_scale=eff_scale,
                 allow_new_entries=shield["allowed"],
+                allow_rocket_entries=bool(shield.get("allow_rocket", shield["allowed"])),
                 allow_put_entries=(allow_puts and _pt.ALLOW_PUT_OPTIONS),
                 extended_hours=ext_hrs,
                 option_quotes=opt_quotes,
