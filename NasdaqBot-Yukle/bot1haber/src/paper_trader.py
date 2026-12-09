@@ -26,10 +26,10 @@ NEWS_STRICT_STOCKS = os.getenv("PAPER_NEWS_STRICT_STOCKS", "1") == "1"
 OPTION_CALL_MAX_CHG_PCT = float(os.getenv("PAPER_CALL_MAX_CHG_PCT", "12.0"))
 POST_ENTRY_VETO_EXIT = os.getenv("PAPER_POST_ENTRY_VETO_EXIT", "1") == "1"
 MIN_SCORE = int(os.getenv("PAPER_MIN_SCORE", "80"))          # Sadece A/A+ kaliteli (80+) ve doğrulanmış sinyallere gir
-MAX_OPEN = int(os.getenv("PAPER_MAX_POSITIONS", "4"))        # $1000 sermayede aktif modda toplam 4 odaklı slot
+MAX_OPEN = int(os.getenv("PAPER_MAX_POSITIONS", "6"))        # Tam nakit kullanımında max odaklı slot
 MAX_STOCK_SLOTS = int(os.getenv("PAPER_MAX_STOCK_SLOTS", "3"))
 MAX_OPTION_SLOTS = int(os.getenv("PAPER_MAX_OPTION_SLOTS", "2"))
-MAX_PER_CATEGORY = int(os.getenv("PAPER_MAX_PER_CATEGORY", "4"))
+MAX_PER_CATEGORY = int(os.getenv("PAPER_MAX_PER_CATEGORY", "5"))
 MAX_PER_SECTOR = int(os.getenv("PAPER_MAX_PER_SECTOR", "2")) # Aynı sektörden en fazla 2 pozisyon
 RISK_PER_TRADE = float(os.getenv("PAPER_RISK_PER_TRADE", "0.025"))  # İşlem başına %2.5 özsermaye riski
 MAX_POSITION_FRAC = float(os.getenv("PAPER_MAX_POS_FRAC", "0.26"))  # Tek pozisyon en fazla sermayenin %26'sı
@@ -645,7 +645,7 @@ def _create_rocket_slot(st, setups, fx, now, events, regime_scale=1.0, max_activ
     tact_exposure = sum(p["reserved"] for p in tact_plans) + sum(
         _pos_value_usd(p, st["last_prices"].get(p["symbol"], p["avg_entry"]), fx) for p in tact_positions
     )
-    eff_tact_cap = equity * (max_active_exposure_frac if max_active_exposure_frac is not None else MAX_EXPOSURE_FRAC) * r_scale
+    eff_tact_cap = equity * max_active_exposure_frac if max_active_exposure_frac is not None else equity * MAX_EXPOSURE_FRAC * r_scale
     room_usd = max(0.0, eff_tact_cap - tact_exposure)
     budget = min(equity * 0.13, ROCKET_MAX_USD, st["cash"], room_usd)
     if budget < ROCKET_MIN_USD:
@@ -801,11 +801,11 @@ def _create_option_trades(
     tact_exposure = sum(p["reserved"] for p in tact_plans) + sum(
         _pos_value_usd(p, st["last_prices"].get(p["symbol"], p["avg_entry"]), fx) for p in tact_positions
     )
-    eff_tact_cap = equity * max_active_exposure_frac * r_scale if max_active_exposure_frac is not None else equity * MAX_EXPOSURE_FRAC * r_scale
+    eff_tact_cap = equity * max_active_exposure_frac if max_active_exposure_frac is not None else equity * MAX_EXPOSURE_FRAC * r_scale
 
     opt_slots = sum(1 for p in tact_positions if p.get("is_option"))
     tact_slots = len({p["symbol"] for p in tact_positions} | {p["symbol"] for p in tact_plans})
-    total_cap = (eff_opt_cap + MAX_STOCK_SLOTS) if max_active_exposure_frac is not None else MAX_OPEN
+    total_cap = (eff_opt_cap + max(MAX_STOCK_SLOTS, 3) + ROCKET_MAX_SLOTS) if max_active_exposure_frac is not None else MAX_OPEN
     if opt_slots >= eff_opt_cap or tact_slots >= total_cap or tact_exposure >= eff_tact_cap - 45.0:
         return
 
@@ -974,8 +974,8 @@ def _create_plans(st, setups, fx, now, events, regime_scale=1.0, max_stk_cap=Non
     eff_max_open = max(2, int(round(MAX_OPEN * r_scale)))
     eff_stock_cap = max_stk_cap if max_stk_cap is not None else min(eff_max_open, MAX_STOCK_SLOTS)
     tact_only = max_active_exposure_frac is not None
-    eff_exposure_cap = equity * (max_active_exposure_frac if tact_only else MAX_EXPOSURE_FRAC) * r_scale
-    eff_min_score = MIN_SCORE + (4 if r_scale < 0.90 else 0)
+    eff_exposure_cap = equity * max_active_exposure_frac if tact_only else equity * MAX_EXPOSURE_FRAC * r_scale
+    eff_min_score = MIN_SCORE if tact_only else (MIN_SCORE + (4 if r_scale < 0.90 else 0))
 
     # Portföy Drawdown Kalkanı: tepe sermayeden >= %8 düşüşte pozisyon boyutu %30 küçülür
     peak_eq = max([float(st.get("initial") or INITIAL_CAPITAL)] + [float(v) for _, v in st.get("equity_curve", [])])
@@ -996,7 +996,7 @@ def _create_plans(st, setups, fx, now, events, regime_scale=1.0, max_stk_cap=Non
             active_syms.setdefault(p["underlying"], (p["category"], p.get("sector", "Diğer")))
     slots = len({p["symbol"] for p in rel_plans} | {p["symbol"] for p in rel_pos})
     stock_slots = sum(1 for p in rel_plans if not p.get("is_option")) + sum(1 for p in rel_pos if not p.get("is_option"))
-    max_total_slots = (eff_stock_cap + MAX_OPTION_SLOTS) if tact_only else eff_max_open
+    max_total_slots = (eff_stock_cap + max(MAX_OPTION_SLOTS, 2) + ROCKET_MAX_SLOTS) if tact_only else eff_max_open
     cat_count = {}
     sec_count = {}
     for cat, sec in active_syms.values():
@@ -1031,7 +1031,7 @@ def _create_plans(st, setups, fx, now, events, regime_scale=1.0, max_stk_cap=Non
         ),
     )
     rocket_reserve = 0.0
-    min_budget = 160.0 if tact_only else 180.0
+    min_budget = 120.0 if tact_only else 180.0
     for s in cands:
         if slots >= max_total_slots or stock_slots >= eff_stock_cap:
             break
@@ -1050,7 +1050,8 @@ def _create_plans(st, setups, fx, now, events, regime_scale=1.0, max_stk_cap=Non
             continue
         if s.get("clv") is not None and float(s["clv"]) < 0.60:
             continue
-        if r_scale < 0.90 and not s.get("rs_leader"):
+        has_al_or_pead = (str(s.get("news_verdict") or "").upper() == "AL" or s.get("news_catalyst") == "BULL" or bool(s.get("pead_breakout")))
+        if r_scale < 0.90 and not s.get("rs_leader") and not has_al_or_pead:
             continue
 
         sym = s["symbol"]
@@ -1079,7 +1080,12 @@ def _create_plans(st, setups, fx, now, events, regime_scale=1.0, max_stk_cap=Non
             continue
 
         avail_cash = max(0.0, st["cash"] - rocket_reserve)
-        pos_cap = equity * MAX_POSITION_FRAC * dd_mult
+        if tact_only and float(max_active_exposure_frac or 0) <= 0.42:
+            pos_cap = min(equity * 0.20, 205.0) * dd_mult
+        elif tact_only:
+            pos_cap = equity * 0.24 * dd_mult
+        else:
+            pos_cap = equity * MAX_POSITION_FRAC * dd_mult
         risk_budget = (equity * RISK_PER_TRADE * dd_mult) / stop_frac
         budget = min(pos_cap, risk_budget, avail_cash, eff_exposure_cap - exposure)
         if budget < min_budget:
