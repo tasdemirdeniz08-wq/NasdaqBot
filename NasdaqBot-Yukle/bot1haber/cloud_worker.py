@@ -1051,6 +1051,7 @@ def main():
             if not shield["allowed"]:
                 print(f"Taktiksel Long/CALL alım kilitli [{', '.join(shield['reasons'])}] — Core ETF & mevcut stoplar aktif")
             live_px, opt_quotes = {}, {}
+            _st0 = {}
             try:
                 _st0 = _pt.load_state()
                 held = sorted(
@@ -1075,6 +1076,17 @@ def main():
             allow_puts = bool(server.is_entry_window_open() and (not macro.get("high_vol_alert")) and float(regime.get("ndx_chg", 0) or 0) < 1.2)
             opt_selector = server.select_best_option_contract if _pt.PAPER_STRATEGY in ("hybrid", "stocks_options") else None
             eff_scale = min(float(regime.get("scale", 1.0) or 1.0), 0.70) if shield.get("selective_mode") else float(regime.get("scale", 1.0) or 1.0)
+            core_pos_count = sum(1 for p in _st0.get("positions", []) if p.get("is_core_etf"))
+            if is_hybrid:
+                if core_pos_count == 0:
+                    act_exp_frac, act_opt_slots, act_stk_slots = 0.94, 2, 3
+                elif core_pos_count == 1:
+                    act_exp_frac, act_opt_slots, act_stk_slots = 0.62, 2, 2
+                else:
+                    act_exp_frac, act_opt_slots, act_stk_slots = (1.0 - _pt.HYBRID_CORE_FRAC + 0.02), 1, 1
+                print(f"Hibrit Dağılım: Core={core_pos_count} ETF -> Aktif Tavan %{int(act_exp_frac*100)} (Hisse:{act_stk_slots}, CALL:{act_opt_slots}, Roket:1)")
+            else:
+                act_exp_frac, act_opt_slots, act_stk_slots = None, None, None
             res = _pt.process_scan(
                 setups,
                 notify=send_telegram,
@@ -1086,9 +1098,9 @@ def main():
                 extended_hours=ext_hrs,
                 option_quotes=opt_quotes,
                 option_selector=opt_selector,
-                max_active_exposure_frac=((1.0 - _pt.HYBRID_CORE_FRAC + 0.02) if is_hybrid else None),
-                max_opt_slots=(1 if is_hybrid else None),
-                max_stk_slots=(1 if is_hybrid else None),
+                max_active_exposure_frac=act_exp_frac,
+                max_opt_slots=act_opt_slots,
+                max_stk_slots=act_stk_slots,
             )
         else:
             res = None
