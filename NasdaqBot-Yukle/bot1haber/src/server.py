@@ -2171,11 +2171,13 @@ def _compute_setup_from_df(df, meta):
 
     vol_ratio = 1.0
     avg_dollar_vol = 0.0
+    today_dollar_vol = (price * float(vol.iloc[-1])) if (vol is not None and len(vol) >= 1) else 0.0
     if vol is not None and len(vol) >= 20:
         avg_v = float(vol.tail(20).mean())
         avg_dollar_vol = avg_v * price
         if avg_v > 0:
             vol_ratio = float(vol.iloc[-1]) / avg_v
+    eff_dvol = max(avg_dollar_vol, today_dollar_vol)
 
     atr_pct = (atr / price) * 100.0 if price > 0 else 2.0
 
@@ -2289,17 +2291,17 @@ def _compute_setup_from_df(df, meta):
     # Kurumsal likidite / ucuz hisse / FOMO uzama koruma bayrağı (ana portföy filtresi)
     tradeable = (
         price >= MIN_DAYTRADE_PRICE
-        and (avg_dollar_vol == 0 or avg_dollar_vol >= MIN_DOLLAR_VOL)
+        and (eff_dvol == 0 or eff_dvol >= MIN_DOLLAR_VOL)
         and change_pct <= MAX_CHASE_PCT
         and (not overextended)
     )
 
-    # 🚀 ERKEN ROKET ADAYI (likit + CLV güçlü + +%8..+%38 erken aşama)
+    # 🚀 ERKEN ROKET ADAYI ($2-$500 likit/canlı hacim patlaması + CLV güçlü + +%8..+%45 erken aşama)
     early_rocket = (
-        MIN_DAYTRADE_PRICE <= price <= 50.0
+        MIN_DAYTRADE_PRICE <= price <= 500.0
         and vol_ratio >= 4.0
-        and 8.0 <= change_pct <= 38.0
-        and (avg_dollar_vol == 0 or avg_dollar_vol >= 3_000_000)
+        and 8.0 <= change_pct <= 45.0
+        and (eff_dvol == 0 or eff_dvol >= 3_000_000)
         and price > ema20
         and clv >= 0.65
     )
@@ -2389,7 +2391,8 @@ def _compute_setup_from_df(df, meta):
         "change": round(change_pct, 2), "rsi": round(rsi, 1),
         "vol_ratio": round(vol_ratio, 2), "atr_pct": round(atr_pct, 2),
         "clv": round(clv, 3), "ext_ema20_pct": ext_ema20_pct, "overextended": overextended,
-        "dollar_vol": round(avg_dollar_vol, 0), "tradeable": tradeable, "enriched": False,
+        "dollar_vol": round(eff_dvol, 0), "today_dollar_vol": round(today_dollar_vol, 0),
+        "tradeable": tradeable, "enriched": False,
         "early_rocket": early_rocket,
         "oversold_bounce": oversold_bounce,
         "rs_vs_ndx": rs_vs_ndx, "rs_leader": rs_leader,
@@ -2748,10 +2751,10 @@ def _format_option_short(underlying, expiry, strike, side):
 
 def pick_option_contract_from_chain(
     symbol, side, chain_df, expiry, dte, underlying_price, target_price,
-    max_cost_usd=260.0, min_cost_usd=35.0, max_iv_pct=65.0
+    max_cost_usd=260.0, min_cost_usd=35.0, max_iv_pct=75.0
 ):
     """
-    Opsiyon zincirinden ($35-$260 kontrat bütçesi, IV <=%65, dar spread <=%16, likit hacim/OI,
+    Opsiyon zincirinden ($35-$260 kontrat bütçesi, IV <=%75, dar spread <=%16, likit hacim/OI,
     ATM/hafif OTM hedef uyumlu) en kaliteli CALL veya PUT kontratını seçer.
     """
     import math
@@ -2765,7 +2768,7 @@ def pick_option_contract_from_chain(
 
     if side == "CALL":
         min_k = u_px * 0.97
-        max_k = max(t_px * 1.03, u_px * 1.12)
+        max_k = max(t_px * 1.05, u_px * 1.15)
         ideal_k = u_px * 1.03
     else:
         min_k = min(t_px * 0.97, u_px * 0.88)
@@ -2832,8 +2835,8 @@ def pick_option_contract_from_chain(
     return cands[0][1]
 
 
-def select_best_option_contract(symbol, side, underlying_price, target_price, max_cost_usd=260.0, min_cost_usd=35.0, max_iv_pct=65.0):
-    """Yahoo Finance opsiyon zincirinden 30-55 gün vadeli (yedek 14-65 gün, IV <= %65) en likit CALL/PUT kontratını seçer."""
+def select_best_option_contract(symbol, side, underlying_price, target_price, max_cost_usd=260.0, min_cost_usd=35.0, max_iv_pct=75.0):
+    """Yahoo Finance opsiyon zincirinden 21-45 gün vadeli (yedek 14-60 gün, IV <= %75) en likit CALL/PUT kontratını seçer."""
     try:
         import yfinance as yf
         tk = yf.Ticker(symbol)
@@ -2845,13 +2848,13 @@ def select_best_option_contract(symbol, side, underlying_price, target_price, ma
         for e in exps:
             try:
                 dte = (datetime.strptime(e[:10], "%Y-%m-%d").date() - today).days
-                if 30 <= dte <= 55:
+                if 21 <= dte <= 45:
                     primary.append((dte, e))
-                elif 14 <= dte <= 65:
+                elif 14 <= dte <= 60:
                     fallback.append((dte, e))
             except Exception:
                 continue
-        candidates_exp = (primary[:2] if primary else fallback[:2])
+        candidates_exp = primary[:2] + fallback[:2]
         for dte, exp in candidates_exp:
             try:
                 chain = tk.option_chain(exp)

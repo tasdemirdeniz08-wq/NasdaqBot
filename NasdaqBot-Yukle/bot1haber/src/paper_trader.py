@@ -36,9 +36,9 @@ MAX_POSITION_FRAC = float(os.getenv("PAPER_MAX_POS_FRAC", "0.26"))  # Tek pozisy
 MAX_EXPOSURE_FRAC = float(os.getenv("PAPER_MAX_EXPOSURE", "1.00"))  # Rejim ölçeğiyle dinamik toplam maruziyet
 COMMISSION_PER_ORDER = float(os.getenv("PAPER_COMMISSION_USD", "1.50"))  # Hisse alış/satış başına komisyon ($1.50)
 OPTION_COMMISSION_PER_CONTRACT = float(os.getenv("PAPER_OPTION_COMM_USD", "1.00"))  # Opsiyon kontrat başı komisyon ($1.00)
-OPTION_MAX_USD = float(os.getenv("PAPER_OPTION_MAX_USD", "175.0"))       # Tek opsiyon girişi üst sınırı
+OPTION_MAX_USD = float(os.getenv("PAPER_OPTION_MAX_USD", "230.0"))       # Tek opsiyon girişi üst sınırı (orta/büyük hisseleri de kapsar)
 OPTION_MAX_LOSS_FRAC = float(os.getenv("PAPER_OPTION_MAX_LOSS", "0.35")) # Opsiyon sert risk tabanı (-%35)
-OPTION_TP_FRAC = float(os.getenv("PAPER_OPTION_TP", "0.80"))             # Opsiyon sabit hedef kâr (+%80)
+OPTION_TP_FRAC = float(os.getenv("PAPER_OPTION_TP", "0.80"))             # Opsiyon ilk kâr kilidi/kısmi al eşiği (+%80; sonrası tavansız izleyen stop!)
 OPTION_SLIP = float(os.getenv("PAPER_OPTION_SLIP", "0.015"))             # Canlı bid yoksa %1.5 opsiyon spread kesintisi
 OPTION_MIN_DTE_EXIT = int(os.getenv("PAPER_OPTION_MIN_DTE", "7"))        # Son 7 gün theta erimesine girmeden kapat
 FEE = float(os.getenv("PAPER_FEE_RATE", "0.0005"))           # %0.05 borsa/SEC kesintisi
@@ -338,24 +338,54 @@ def _manage_option_position(st, pos, prices, fx, now, events, option_quotes=None
         _close_position(st, pos, exit_px, fx, f"⌛ OPSİYON VADE KORUMASI ({dte}g)", now, events, is_bid=has_bid)
         return
 
-    # 2b) Opsiyon sabit kâr hedefi (+%80 realizasyon)
-    if pos.get("avg_entry", 0) > 0 and exit_px >= pos["avg_entry"] * (1.0 + OPTION_TP_FRAC):
-        _close_position(st, pos, exit_px, fx, f"🎯 OPSİYON HEDEF KÂR AL (+%{int(OPTION_TP_FRAC*100)})", now, events, is_bid=has_bid)
+    # 2b) Opsiyon Süper Hedef (+%200) & +%80 Kâr Kilidi (tavansız koşucu koruma)
+    avg_e_opt = float(pos.get("avg_entry") or 0)
+    if avg_e_opt > 0 and exit_px >= avg_e_opt * 3.00:
+        _close_position(st, pos, exit_px, fx, "🎯 OPSİYON SÜPER HEDEF (+%200)", now, events, is_bid=has_bid)
         return
 
-    # 3) Opsiyon izleyen kâr kilidi (+%45 üzeri kârdan kademeli takip)
+    if avg_e_opt > 0 and pos.get("tp_hit", 0) == 0 and exit_px >= avg_e_opt * (1.0 + OPTION_TP_FRAC):
+        pos["tp_hit"] = 1
+        if pos["qty"] >= 2:
+            half_q = float(int(pos["qty"] // 2))
+            usd = _sell(st, pos, half_q, exit_px, fx, is_bid=has_bid)
+            new_tr = max(float(pos.get("opt_trail_stop") or 0), avg_e_opt * 1.50, pos["peak_price"] * 0.84)
+            pos["opt_trail_stop"] = round(new_tr, 4)
+            pos["underlying_stop"] = float(pos.get("underlying_entry") or u_stop)
+            events.append(
+                f"🎯 *OPSİYON KISMİ KÂR AL (+%{int(OPTION_TP_FRAC*100)}, {int(half_q)}x) — {pos['short']}*\n"
+                f"Fiyat: `${exit_px:.2f}` | Satılan: `{usd:.2f}$` | Kalan kontrat tavansız izleyen stop: `${pos['opt_trail_stop']:.2f}`"
+            )
+            _log(st, f"OPSİYON KISMİ +{int(OPTION_TP_FRAC*100)}% {pos['short']} {int(half_q)}x @ {exit_px:.2f}")
+            if pos["qty"] <= 1e-12:
+                _close_position(st, pos, exit_px, fx, "🎯 OPSİYON HEDEF KÂR AL", now, events, is_bid=has_bid)
+                return
+        else:
+            new_tr = max(float(pos.get("opt_trail_stop") or 0), avg_e_opt * 1.55, pos["peak_price"] * 0.84)
+            pos["opt_trail_stop"] = round(new_tr, 4)
+            events.append(
+                f"🔒 *OPSİYON KÂR KİLİDİ (+%{int(OPTION_TP_FRAC*100)} → +%55 KİLİTLİ) — {pos['short']}*\n"
+                f"Anlık: `${exit_px:.2f}` | Tavansız İzleyen Stop: `${pos['opt_trail_stop']:.2f}`"
+            )
+            _log(st, f"OPSİYON KİLİDİ (+55%) {pos['short']} trail -> {pos['opt_trail_stop']:.2f}")
+
+    # 3) Opsiyon dinamik izleyen kâr kilidi (+%45 -> +%80 -> +%150+ tavansız takip)
     opt_trail = float(pos.get("opt_trail_stop") or 0)
     if opt_trail > 0 and mark_px <= opt_trail:
         _close_position(st, pos, exit_px, fx, "🎯 OPSİYON İZLEYEN KÂR AL", now, events, is_bid=has_bid)
         return
 
-    opt_gain = (mark_px / pos["avg_entry"] - 1.0) if pos.get("avg_entry", 0) > 0 else 0.0
-    if opt_gain >= 1.20:
-        new_tr = pos["peak_price"] * 0.85
+    opt_gain = (mark_px / avg_e_opt - 1.0) if avg_e_opt > 0 else 0.0
+    if opt_gain >= 1.50:
+        new_tr = pos["peak_price"] * 0.86
+        if new_tr > opt_trail:
+            pos["opt_trail_stop"] = round(new_tr, 4)
+    elif opt_gain >= OPTION_TP_FRAC:
+        new_tr = max(avg_e_opt * 1.55, pos["peak_price"] * 0.84)
         if new_tr > opt_trail:
             pos["opt_trail_stop"] = round(new_tr, 4)
     elif opt_gain >= 0.45:
-        new_tr = max(pos["avg_entry"] * 1.15, pos["peak_price"] * 0.78)
+        new_tr = max(avg_e_opt * 1.15, pos["peak_price"] * 0.78)
         if new_tr > opt_trail:
             pos["opt_trail_stop"] = round(new_tr, 4)
 
@@ -668,7 +698,7 @@ def _create_rocket_slot(st, setups, fx, now, events, regime_scale=1.0, max_activ
         price = float(s.get("price") or 0)
         ch = float(s.get("change") or 0)
         rvol = float(s.get("vol_ratio") or 0)
-        if price < 2.0 or not (8.0 <= ch <= 38.0) or rvol < 4.0:
+        if price < 2.0 or not (8.0 <= ch <= 45.0) or rvol < 4.0:
             continue
         if s.get("vwap") and price < float(s["vwap"]):
             continue
@@ -747,7 +777,7 @@ def _passes_news_gate(s, side="STOCK"):
         above_vwap = (vwap <= 0) or (px >= vwap)
         sc = int(s.get("score") or 0)
         rvol = float(s.get("vol_ratio") or 0)
-        dvol = float(s.get("dollar_vol") or 0)
+        dvol = max(float(s.get("dollar_vol") or 0), float(s.get("today_dollar_vol") or 0))
         clv = s.get("clv")
         if side == "CALL":
             if NEWS_STRICT_OPTIONS and os.getenv("PAPER_NEWS_STRICT_OPTIONS", "1") == "2":
@@ -756,7 +786,7 @@ def _passes_news_gate(s, side="STOCK"):
                 sc >= 86
                 and bool(s.get("rs_leader"))
                 and above_vwap
-                and (bool(s.get("orb_breakout")) or rvol >= 1.8)
+                and (bool(s.get("orb_breakout")) or rvol >= 1.3)
             )
         if side == "ROCKET":
             return (
@@ -789,6 +819,7 @@ def _create_option_trades(
     st, setups, fx, now, events, option_selector,
     allow_calls=True, allow_puts=False, regime_scale=1.0,
     max_opt_cap=None, max_active_exposure_frac=None,
+    allow_decoupled_calls=False,
 ):
     """Haber katalizörü + kırılım + ana trend uyumuna göre IV-filtreli CALL (ve opsiyonel PUT) opsiyonu açar."""
     if not option_selector or st["cash"] < 55.0:
@@ -815,12 +846,20 @@ def _create_option_trades(
     )
 
     opt_cands = []
-    if allow_calls:
+    if allow_calls or allow_decoupled_calls:
         for s in setups:
             if not s.get("enriched") or s.get("tradeable") is False or s.get("earnings_warning") or s.get("overextended"):
                 continue
             if not _passes_news_gate(s, side="CALL"):
                 continue
+            has_news = (str(s.get("news_verdict") or "").upper() == "AL" or s.get("news_catalyst") == "BULL")
+            has_pead = bool(s.get("pead_breakout"))
+            # Kötü piyasada yalnızca endeksten >= %6 ayrışan + (AL haberli veya PEAD) süper liderlere CALL izni
+            if not allow_calls:
+                if float(s.get("rs_vs_ndx") or 0) < 6.0 or not (has_news or has_pead):
+                    continue
+                if len(opt_cands) >= 1:
+                    continue
             price = float(s.get("price") or 0)
             if price < 5.0:
                 continue
@@ -835,8 +874,6 @@ def _create_option_trades(
                 continue
             if s.get("clv") is not None and float(s["clv"]) < 0.60:
                 continue
-            has_news = (str(s.get("news_verdict") or "").upper() == "AL" or s.get("news_catalyst") == "BULL")
-            has_pead = bool(s.get("pead_breakout"))
             sc = int(s.get("score", 0))
             if not (sc >= 82 or (sc >= 76 and (has_news or has_pead))):
                 continue
@@ -886,7 +923,7 @@ def _create_option_trades(
             u_tp1 = float(s.get("bear_tp1") or round(price * 0.88, 2))
 
         room_usd = max(0.0, eff_tact_cap - tact_exposure)
-        max_opt_usd = min(equity * MAX_POSITION_FRAC * (0.85 if r_scale < 0.8 else 1.0), OPTION_MAX_USD, st["cash"], room_usd)
+        max_opt_usd = min(equity * max(MAX_POSITION_FRAC, 0.24), OPTION_MAX_USD, st["cash"], room_usd)
         if max_opt_usd < 45.0:
             continue
         c = option_selector(sym, side, price, u_tp1, max_cost_usd=max_opt_usd, min_cost_usd=35.0)
@@ -1547,13 +1584,14 @@ def process_scan(
                 or (allow_put_entries and ALLOW_PUT_OPTIONS)
             ):
                 eff_rkt = bool(allow_new_entries if allow_rocket_entries is None else allow_rocket_entries)
-                # 1) Önce IV-filtreli CALL (ve sadece izinli ise PUT) Opsiyon fırsatları
-                if option_selector and (allow_new_entries or (allow_put_entries and ALLOW_PUT_OPTIONS)):
+                # 1) Önce IV-filtreli CALL (veya kötü piyasada ultra-ayrışan tek süper CALL + izinli ise PUT)
+                if option_selector and (allow_new_entries or eff_rkt or (allow_put_entries and ALLOW_PUT_OPTIONS)):
                     _create_option_trades(
                         st, setups, fx, now, events, option_selector,
                         allow_calls=allow_new_entries, allow_puts=(allow_put_entries and ALLOW_PUT_OPTIONS),
                         regime_scale=regime_scale, max_opt_cap=max_opt_slots,
                         max_active_exposure_frac=max_active_exposure_frac,
+                        allow_decoupled_calls=(not allow_new_entries and eff_rkt),
                     )
                 # 2) Ardından ana trend teyitli (EMA20>=EMA50) NASDAQ Hisse planları + kalan aktif boşlukta Erken Roket
                 if allow_new_entries:
