@@ -1534,6 +1534,19 @@ def is_friday_entry_blocked(now_dt=None):
     return not is_entry_window_open(now_dt=now_dt)
 
 
+def is_premarket_scalp_window(now_dt=None):
+    """Pre-Market Scalp penceresi: yalnızca likit saatler olan 07:00 - 09:15 ET (15:00 - 17:15 TR) arası."""
+    try:
+        from zoneinfo import ZoneInfo
+        ny = now_dt if now_dt is not None else datetime.now(ZoneInfo("America/New_York"))
+        if ny.weekday() >= 5 or ny.strftime("%Y-%m-%d") in _US_MARKET_HOLIDAYS:
+            return False
+        mins = ny.hour * 60 + ny.minute
+        return 420 <= mins < 555  # 07:00 - 09:15 ET
+    except Exception:
+        return False
+
+
 def get_market_regime():
     """NASDAQ 100 (^NDX vs EMA50) ve VIX (^VIX) üzerinden piyasa rejimini belirler (15 dk önbellekli)."""
     now = time.time()
@@ -1797,6 +1810,231 @@ def get_premarket_gappers(limit=8):
         x for x in LIVE_MOVERS_CACHE.get("gappers", [])
         if x.get("price", 0) >= MIN_DAYTRADE_PRICE and x.get("pct", 0) >= 4.0
     ][:limit]
+
+
+def compute_premarket_metrics_from_df(df, prev_close=None, now_ny=None):
+    """2 günlük 5m (prepost=True) OHLCV DataFrame'inden canlı Pre-Market değişim, hacim, VWAP ve CLV hesaplar."""
+    try:
+        from zoneinfo import ZoneInfo
+        import pandas as pd
+        if df is None or len(df) == 0:
+            return None
+        work = df.copy()
+        if hasattr(work.columns, "levels"):
+            work.columns = [c[0] if isinstance(c, tuple) else c for c in work.columns]
+        col_map = {str(c).lower(): c for c in work.columns}
+        c_col = col_map.get("close")
+        h_col = col_map.get("high")
+        l_col = col_map.get("low")
+        v_col = col_map.get("volume")
+        if not c_col:
+            return None
+        work = work.dropna(subset=[c_col])
+        if work.empty:
+            return None
+
+        ny_tz = ZoneInfo("America/New_York")
+        idx = pd.to_datetime(work.index)
+        if idx.tz is None:
+            idx = idx.tz_localize(ny_tz)
+        else:
+            idx = idx.tz_convert(ny_tz)
+        work.index = idx
+
+        target_date = now_ny.date() if now_ny is not None else idx[-1].date()
+        prev_df = work[work.index.date < target_date]
+        p_close = float(prev_close or 0)
+        if p_close <= 0 and not prev_df.empty:
+            p_close = float(prev_df[c_col].astype(float).iloc[-1])
+        if p_close <= 0:
+            return None
+
+        today_df = work[work.index.date == target_date]
+        mins = today_df.index.hour * 60 + today_df.index.minute
+        today_pm = today_df[(mins >= 240) & (mins < 570)]
+        if today_pm.empty:
+            return None
+
+        closes = today_pm[c_col].astype(float)
+        pm_price = float(closes.iloc[-1])
+        if pm_price <= 0:
+            return None
+        pm_high = float(today_pm[h_col].astype(float).max()) if h_col else pm_price
+        pm_low = float(today_pm[l_col].astype(float).min()) if l_col else pm_price
+        pm_vol = int(float(today_pm[v_col].fillna(0).astype(float).sum())) if v_col else 0
+        pm_dollar_vol = round(pm_vol * pm_price, 2)
+        pm_change_pct = round((pm_price / p_close - 1.0) * 100.0, 2)
+        pm_clv = round((pm_price - pm_low) / (pm_high - pm_low), 3) if pm_high > pm_low else 0.5
+        if v_col and pm_vol > 0 and h_col and l_col:
+            tp = (today_pm[h_col].astype(float) + today_pm[l_col].astype(float) + closes) / 3.0
+            vols = today_pm[v_col].fillna(0).astype(float)
+            pm_vwap = round(float((tp * vols).sum() / max(float(vols.sum()), 1.0)), 4)
+        else:
+            pm_vwap = round(pm_price, 4)
+
+        return {
+            "price": _fmt_price(pm_price),
+            "prev_close": _fmt_price(p_close),
+            "pm_change_pct": pm_change_pct,
+            "pm_vol": pm_vol,
+            "pm_dollar_vol": pm_dollar_vol,
+            "pm_vwap": pm_vwap,
+            "pm_clv": pm_clv,
+            "pm_high": _fmt_price(pm_high),
+            "pm_low": _fmt_price(pm_low),
+        }
+    except Exception:
+        return None
+
+
+def fetch_live_premarket_candidates(max_candidates=6):
+    """
+    Canlı Pre-Market +%15..+%45 koşucularını (NASDAQ premarket movers + önbellek havuzu)
+    Yahoo 5m prepost verisiyle doğrular ve Groq/kural tabanlı AL haberiyle filtreler.
+    """
+    try:
+        import requests
+        import yfinance as yf
+        from zoneinfo import ZoneInfo
+        try:
+            import chart_ai
+        except ImportError:
+            try:
+                from src import chart_ai
+            except ImportError:
+                chart_ai = None
+
+        raw_syms = []
+        try:
+            headers = {
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36",
+                "Accept": "application/json, text/plain, */*",
+                "Origin": "https://www.nasdaq.com",
+                "Referer": "https://www.nasdaq.com/",
+            }
+            r = requests.get(
+                "https://api.nasdaq.com/api/marketmovers?assetclass=stocks&section=premarket",
+                headers=headers, timeout=10,
+            )
+            if r.status_code == 200:
+                stocks_sec = ((r.json() or {}).get("data") or {}).get("STOCKS") or {}
+                for sec_key in ("MostAdvanced", "MostActiveByShareVolume", "MostActiveByDollarVolume"):
+                    rows = ((stocks_sec.get(sec_key) or {}).get("table") or {}).get("rows") or []
+                    for row in rows:
+                        s_sym = str(row.get("symbol") or "").strip().upper()
+                        if s_sym:
+                            raw_syms.append(s_sym)
+        except Exception as e:
+            print(f"Pre-Market API uyarısı: {e}")
+
+        for g in (LIVE_MOVERS_CACHE.get("gappers") or [])[:10] + (LIVE_MOVERS_CACHE.get("movers") or [])[:10]:
+            s_sym = str((g or {}).get("symbol") or "").strip().upper()
+            if s_sym:
+                raw_syms.append(s_sym)
+
+        clean_syms, seen = [], set()
+        for sym in raw_syms:
+            if not sym or sym in seen:
+                continue
+            if not (sym.isalpha() and 1 <= len(sym) <= 5):
+                continue
+            if len(sym) == 5 and sym[-1] in ("W", "U", "R", "Q"):
+                continue
+            seen.add(sym)
+            clean_syms.append(sym)
+            if len(clean_syms) >= 18:
+                break
+
+        if not clean_syms:
+            return []
+
+        raw = yf.download(
+            clean_syms, period="2d", interval="5m", prepost=True,
+            group_by="ticker", progress=False, auto_adjust=False, threads=False,
+        )
+        if raw is None or raw.empty:
+            return []
+
+        now_ny = datetime.now(ZoneInfo("America/New_York"))
+        runners = []
+        for sym in clean_syms:
+            try:
+                if hasattr(raw.columns, "levels") and sym in raw.columns.get_level_values(0):
+                    sub = raw[sym]
+                elif len(clean_syms) == 1:
+                    sub = raw
+                else:
+                    continue
+                m = compute_premarket_metrics_from_df(sub, now_ny=now_ny)
+                if not m:
+                    continue
+                px = m["price"]
+                chg = m["pm_change_pct"]
+                pvol = m["pm_vol"]
+                pdvol = m["pm_dollar_vol"]
+                if not (3.0 <= px <= 300.0 and 15.0 <= chg <= 45.0):
+                    continue
+                if pvol < 150_000 or pdvol < 1_500_000:
+                    continue
+                if px < m["pm_vwap"] * 0.995 or m["pm_clv"] < 0.65:
+                    continue
+                runners.append((sym, m))
+            except Exception:
+                continue
+
+        runners.sort(key=lambda it: (-it[1]["pm_dollar_vol"], -it[1]["pm_change_pct"]))
+        out = []
+        for sym, m in runners[:max_candidates]:
+            news_items = _fetch_stock_news(sym, max_age_hours=72, max_items=6)
+            setup_ctx = {
+                "price": m["price"], "change": m["pm_change_pct"],
+                "score": 85, "vol_ratio": 5.0, "summary": f"Pre-Market +%{m['pm_change_pct']:.1f}",
+            }
+            if chart_ai and hasattr(chart_ai, "evaluate_news_trade_decision"):
+                dec = chart_ai.evaluate_news_trade_decision(sym, news_items, setup_ctx)
+            else:
+                dec = {"verdict": "BEKLE", "bias": "NÖTR", "catalyst": "NONE", "strength": 0, "veto": False, "reason": "Haber motoru yok"}
+
+            fresh_list = [
+                {
+                    "title": it.get("title", ""),
+                    "source": it.get("source", ""),
+                    "age_hours": it.get("age_hours"),
+                    "url": it.get("url", ""),
+                }
+                for it in (news_items or [])[:4]
+            ]
+            out.append({
+                "symbol": sym,
+                "short": sym,
+                "category": "NASDAQ",
+                "sector": SECTOR_MAP.get(sym, "NASDAQ"),
+                "currency": "$",
+                "tv_symbol": f"NASDAQ:{sym}",
+                "score": 85,
+                "price": m["price"],
+                "change": m["pm_change_pct"],
+                "pm_change_pct": m["pm_change_pct"],
+                "pm_vol": m["pm_vol"],
+                "pm_dollar_vol": m["pm_dollar_vol"],
+                "dollar_vol": m["pm_dollar_vol"],
+                "vwap": m["pm_vwap"],
+                "clv": m["pm_clv"],
+                "enriched": True,
+                "is_premarket_candidate": True,
+                "news_verdict": dec.get("verdict", "BEKLE"),
+                "news_veto": bool(dec.get("veto", False)),
+                "news_catalyst": dec.get("catalyst", "NONE"),
+                "news_strength": int(dec.get("strength", 0) or 0),
+                "news_reason": dec.get("reason", ""),
+                "news_bias": dec.get("bias", "NÖTR"),
+                "latest_news": fresh_list[0]["title"] if fresh_list else "",
+                "news_list": fresh_list,
+            })
+        return out
+    except Exception as e:
+        print(f"fetch_live_premarket_candidates hata: {e}")
+        return []
 
 def get_market_radar():
     """4.300+ NASDAQ hissesinden yükselen/düşen dengesi ve lider sektörleri döndürür."""

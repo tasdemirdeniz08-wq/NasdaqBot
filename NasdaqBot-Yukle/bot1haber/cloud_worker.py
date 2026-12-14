@@ -1074,6 +1074,11 @@ def main():
 
             is_hybrid = (_pt.PAPER_STRATEGY == "hybrid")
             allow_puts = bool(server.is_entry_window_open() and (not macro.get("high_vol_alert")) and float(regime.get("ndx_chg", 0) or 0) < 1.2)
+            pm_scalp_ok = bool(("PRE-MARKET" in market_status) and server.is_premarket_scalp_window() and (not macro.get("high_vol_alert")))
+            pm_cands = []
+            if pm_scalp_ok:
+                pm_cands = server.fetch_live_premarket_candidates(max_candidates=6)
+                print(f"Pre-Market Scalp taraması: {len(pm_cands)} aday")
             opt_selector = server.select_best_option_contract if _pt.PAPER_STRATEGY in ("hybrid", "stocks_options") else None
             eff_scale = min(float(regime.get("scale", 1.0) or 1.0), 0.70) if shield.get("selective_mode") else float(regime.get("scale", 1.0) or 1.0)
             core_pos_count = sum(1 for p in _st0.get("positions", []) if p.get("is_core_etf"))
@@ -1095,6 +1100,8 @@ def main():
                 allow_new_entries=shield["allowed"],
                 allow_rocket_entries=bool(shield.get("allow_rocket", shield["allowed"])),
                 allow_put_entries=(allow_puts and _pt.ALLOW_PUT_OPTIONS),
+                allow_premarket_scalp=pm_scalp_ok,
+                premarket_candidates=pm_cands,
                 extended_hours=ext_hrs,
                 option_quotes=opt_quotes,
                 option_selector=opt_selector,

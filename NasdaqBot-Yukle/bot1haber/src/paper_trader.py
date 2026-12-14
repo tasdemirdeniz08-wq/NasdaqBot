@@ -50,6 +50,12 @@ ROCKET_SLOT_ENABLED = os.getenv("PAPER_ROCKET_SLOT", "1") == "1"
 ROCKET_MAX_SLOTS = int(os.getenv("PAPER_ROCKET_MAX_SLOTS", "1"))
 ROCKET_MAX_USD = float(os.getenv("PAPER_ROCKET_MAX_USD", "130.0"))
 ROCKET_MIN_USD = float(os.getenv("PAPER_ROCKET_MIN_USD", "95.0"))
+# Pre-Market Gap & Scalp Slotu (07:00-09:15 ET / 15:00-17:15 TR, sadece AL haberli +%15..+%45, 17:25 TR otomatik cikis)
+PREMARKET_SCALP_ENABLED = os.getenv("PAPER_PM_SCALP", "1") == "1"
+PREMARKET_SCALP_MAX_SLOTS = int(os.getenv("PAPER_PM_SCALP_SLOTS", "1"))
+PREMARKET_SCALP_MAX_USD = float(os.getenv("PAPER_PM_SCALP_MAX_USD", "140.0"))
+PREMARKET_SCALP_MIN_USD = float(os.getenv("PAPER_PM_SCALP_MIN_USD", "95.0"))
+PREMARKET_EXIT_NY_MIN = int(os.getenv("PAPER_PM_EXIT_NY_MIN", "565"))  # 09:25 ET = 17:25 TR
 # Hisse ve opsiyon dayanak stop mesafesi üst sınırı (-%8 .. -%10.5)
 MAX_STOP_FRAC = float(os.getenv("PAPER_MAX_STOP_FRAC", "0.105"))
 TIER_SPLIT = (1.00,)             # Tek temiz anlık giriş (emir bölüp 3x komisyon ödememek için)
@@ -438,6 +444,21 @@ def _manage_positions(st, prices, fx, now, events, allow_new_entries=True, optio
             _close_position(st, pos, p, fx, f"🚨 ACİL HABER VETO ÇIKIŞI ({n_rsn})", now, events)
             continue
 
+        # 0b) Pre-Market Scalp pozisyonu açılış çalkantısı öncesi (09:25 ET = 17:25 TR) veya sonraki güne kalırsa otomatik kapatılır
+        is_pm = bool(pos.get("is_premarket_scalp"))
+        if is_pm:
+            try:
+                from zoneinfo import ZoneInfo
+                _ny_tz = ZoneInfo("America/New_York")
+                _ny_now = datetime.fromtimestamp(now, tz=_ny_tz)
+                _ny_open = datetime.fromtimestamp(float(pos.get("opened") or now), tz=_ny_tz)
+                _ny_mins = _ny_now.hour * 60 + _ny_now.minute
+                if _ny_mins >= PREMARKET_EXIT_NY_MIN or _ny_now.date() > _ny_open.date():
+                    _close_position(st, pos, p, fx, "⏰ PRE-MARKET AÇILIŞ ÖNCESİ ÇIKIŞ (17:25 TR)", now, events)
+                    continue
+            except Exception:
+                pass
+
         # 1) Stop
         if p <= pos["stop"]:
             reason = {0: "STOP-LOSS", 1: "BAŞABAŞ STOP", 2: "İZLEYEN STOP"}.get(pos["tp_hit"], "STOP")
@@ -457,7 +478,7 @@ def _manage_positions(st, prices, fx, now, events, allow_new_entries=True, optio
         # 2b) Zirve takibi + Dinamik İzleyen Stop
         pos["peak_price"] = max(pos.get("peak_price", p), p)
         is_rkt = bool(pos.get("is_rocket"))
-        trail_frac = 0.07 if is_rkt else PEAK_TRAIL_PCT
+        trail_frac = 0.04 if is_pm else (0.07 if is_rkt else PEAK_TRAIL_PCT)
         if pos["tp_hit"] >= 1:
             trail_stop = max(avg_e * (1.0 + min_green_frac), pos["peak_price"] * (1.0 - trail_frac))
             if trail_stop > pos["stop"]:
@@ -467,7 +488,17 @@ def _manage_positions(st, prices, fx, now, events, allow_new_entries=True, optio
             gain_frac = (p / avg_e) - 1.0
             lock_stop = None
             lock_lbl = ""
-            if not is_rkt and gain_frac >= 0.13:
+            if is_pm:
+                if gain_frac >= 0.12:
+                    lock_stop = max(avg_e * 1.07, pos["peak_price"] * 0.96)
+                    lock_lbl = "+%7.0 / -%4 zirve"
+                elif gain_frac >= 0.08:
+                    lock_stop = max(avg_e * 1.035, pos["peak_price"] * 0.955)
+                    lock_lbl = "+%3.5"
+                elif gain_frac >= 0.05:
+                    lock_stop = avg_e * (1.0 + min_green_frac)
+                    lock_lbl = f"+%{min_green_frac*100:.1f}"
+            elif not is_rkt and gain_frac >= 0.13:
                 lock_stop = max(avg_e * 1.095, pos["peak_price"] * 0.955)
                 lock_lbl = "+%9.5"
             elif not is_rkt and gain_frac >= 0.085:
@@ -491,9 +522,9 @@ def _manage_positions(st, prices, fx, now, events, allow_new_entries=True, optio
                 )
                 _log(st, f"KÂR KİLİDİ {pos['short']} ({lock_lbl}) stop -> {lock_stop:.4f}")
 
-        # 3) Kâr al kademesi (Roket: +%20'de %25 satıp kalan %75'i tavansız koşar | Normal: %40 sat + %60 takip)
+        # 3) Kâr al kademesi (Pre-Market & Normal: %40 sat | Roket: %25 sat)
         if pos["tp_hit"] == 0 and pos["qty"] > 1e-12 and p >= pos["tp1"]:
-            take_frac = 0.25 if is_rkt else 0.40
+            take_frac = 0.40 if is_pm else (0.25 if is_rkt else 0.40)
             sell_qty = take_frac * pos["orig_qty"]
             usd = _sell(st, pos, sell_qty, p, fx)
             pos["tp_hit"] = 1
@@ -596,6 +627,7 @@ def _process_plans(st, prices, fx, now, events):
                     "cost_local": 0.0, "invested_usd": 0.0, "proceeds_usd": 0.0,
                     "commissions_usd": 0.0, "tags": plan.get("tags", []),
                     "is_rocket": bool(plan.get("is_rocket")),
+                    "is_premarket_scalp": bool(plan.get("is_premarket_scalp")),
                     "avg_entry": 0.0, "stop": plan["stop"], "stop0": plan["stop"],
                     "tp1": plan["tp1"], "tp2": plan["tp2"], "tp3": plan["tp3"], "tp_hit": 0,
                     "news_verdict": plan.get("news_verdict", ""),
@@ -762,6 +794,94 @@ def _create_rocket_slot(st, setups, fx, now, events, regime_scale=1.0, max_activ
         f"🛑 Stop: `${stop}` | 🎯 TP1 (%25): `${tp1}` (+%20) | Kalan %75: Tavansız `-%7` İzleyen Stop!{news_txt}"
     )
     _log(st, f"ROKET SLOT {s['short']} bütçe {budget:.0f}$ (RVOL {s['vol_ratio']}x)")
+
+
+def _create_premarket_scalp_slot(st, pm_candidates, fx, now, events):
+    """Pre-Market (07:00-09:15 ET) yalnızca Groq AL haberli +%15..+%45 koşucusuna küçük scalp bileti açar (17:25 TR otomatik kapanış)."""
+    if not PREMARKET_SCALP_ENABLED or not pm_candidates or st["cash"] < PREMARKET_SCALP_MIN_USD:
+        return
+    pm_slots = sum(1 for p in st["positions"] + st["plans"] if p.get("is_premarket_scalp"))
+    if pm_slots >= PREMARKET_SCALP_MAX_SLOTS:
+        return
+    equity = _equity(st, fx)
+    budget = min(equity * 0.14, PREMARKET_SCALP_MAX_USD, st["cash"])
+    if budget < PREMARKET_SCALP_MIN_USD:
+        return
+
+    held_underlyings = (
+        {p["symbol"] for p in st["positions"] + st["plans"]}
+        | {p["underlying"] for p in st["positions"] if p.get("is_option") and p.get("underlying")}
+    )
+
+    cands = []
+    for s in pm_candidates:
+        sym = str(s.get("symbol") or "").upper()
+        if not sym or sym in held_underlyings or (now - st["cooldown"].get(sym, 0) < COOLDOWN_AFTER_CLOSE):
+            continue
+        if s.get("news_veto"):
+            continue
+        verdict = str(s.get("news_verdict") or "").strip().upper()
+        cat = str(s.get("news_catalyst") or "").strip().upper()
+        if verdict == "UZAK_DUR" or not (verdict == "AL" or cat == "BULL"):
+            continue
+        price = float(s.get("price") or 0)
+        pm_chg = float(s.get("pm_change_pct") if s.get("pm_change_pct") is not None else (s.get("change") or 0))
+        pm_vol = int(s.get("pm_vol") or 0)
+        pm_dvol = float(s.get("pm_dollar_vol") or s.get("dollar_vol") or 0)
+        clv = s.get("clv")
+        vwap = float(s.get("vwap") or 0)
+        if not (3.0 <= price <= 300.0 and 15.0 <= pm_chg <= 45.0):
+            continue
+        if pm_vol < 150_000 or pm_dvol < 1_500_000:
+            continue
+        if vwap > 0 and price < vwap * 0.995:
+            continue
+        if clv is not None and float(clv) < 0.65:
+            continue
+        cands.append((int(s.get("news_strength") or 0), pm_dvol, pm_chg, s))
+
+    if not cands:
+        return
+    cands.sort(key=lambda x: (-x[0], -x[1], -x[2]))
+    s = cands[0][3]
+    price = float(s["price"])
+    pm_chg = float(s.get("pm_change_pct") if s.get("pm_change_pct") is not None else (s.get("change") or 0))
+    pm_vol = int(s.get("pm_vol") or 0)
+    stop = round(price * 0.94, 4)
+    tp1 = round(price * 1.12, 4)
+    tp2 = round(price * 1.25, 4)
+    tp3 = round(price * 1.45, 4)
+
+    st["seq"] += 1
+    pid = f"PM{st['seq']}"
+    plan = {
+        "id": pid, "symbol": s["symbol"], "short": s.get("short", s["symbol"]),
+        "category": s.get("category", "NASDAQ"), "sector": s.get("sector", "NASDAQ"),
+        "currency": s.get("currency", "$"), "tv_symbol": s.get("tv_symbol", f"NASDAQ:{s['symbol']}"),
+        "score": int(s.get("score") or 85),
+        "tags": ["🌅PreMarket", "📰Haber-AL"], "is_rocket": False, "is_premarket_scalp": True,
+        "created": int(now), "expires": int(now + PLAN_TTL_DEFAULT), "price_at_plan": price,
+        "stop": stop, "tp1": tp1, "tp2": tp2, "tp3": tp3,
+        "reserved": round(budget, 4), "budget": round(budget, 2),
+        "news_verdict": "AL",
+        "news_reason": s.get("news_reason", ""),
+        "latest_news": s.get("latest_news", ""),
+        "tiers": [{"kind": "market", "price": price, "usd": round(budget, 4), "filled": False}],
+    }
+    st["cash"] -= plan["reserved"]
+    st["plans"].append(plan)
+    news_lines = []
+    if s.get("news_reason"):
+        news_lines.append(f"📰 *Haber Kararı (AL):* _{s['news_reason'][:95]}_")
+    if s.get("latest_news"):
+        news_lines.append(f"🗞️ _{s['latest_news'][:85]}_")
+    news_txt = ("\n" + "\n".join(news_lines)) if news_lines else ""
+    events.append(
+        f"🌅 *PRE-MARKET SCALP GİRİŞİ — {plan['short']}* (`+{pm_chg:.1f}%` · Hacim `{pm_vol:,}`)\n"
+        f"Fiyat: `${price}` | Bilet: `{budget:.2f}$` (Sıkı Stop `-%6`: `${stop}`)\n"
+        f"🎯 TP1 (%40): `${tp1}` (+%12) | 🔒 +%5/%+8 Kâr Kilidi & -%4 Zirve İzleyen | ⏰ `17:25 TR` otomatik kapanış{news_txt}"
+    )
+    _log(st, f"PRE-MARKET SCALP {plan['short']} bütçe {budget:.0f}$ (+{pm_chg:.1f}%)")
 
 
 def _passes_news_gate(s, side="STOCK"):
@@ -1559,11 +1679,11 @@ def process_scan(
     allow_new_entries=True, extended_hours=False,
     allow_put_entries=False, option_quotes=None, option_selector=None,
     max_active_exposure_frac=None, max_opt_slots=None, max_stk_slots=None,
-    allow_rocket_entries=None,
+    allow_rocket_entries=None, allow_premarket_scalp=False, premarket_candidates=None,
 ):
     """Her tarama sonrası çağrılır: borsa açıksa hisse+opsiyon pozisyonlarını yönetir ve yeni giriş açar."""
     global _active_slip
-    if not setups:
+    if not setups and not premarket_candidates:
         return None
     _active_slip = SLIP_EXTENDED if extended_hours else SLIP
     allow_after = os.getenv("PAPER_ALLOW_AFTER_HOURS", "0") == "1"
@@ -1575,10 +1695,14 @@ def process_scan(
         events = []
         fx = _get_fx(st)
         st["fx"] = fx
-        prices = {s["symbol"]: s for s in setups}
-        for s in setups:
+        prices = {s["symbol"]: s for s in (setups or [])}
+        for s in (setups or []):
             st["start_prices"].setdefault(s["symbol"], s["price"])
             st["last_prices"][s["symbol"]] = s["price"]
+        for c in (premarket_candidates or []):
+            prices[c["symbol"]] = c
+            st["start_prices"].setdefault(c["symbol"], c["price"])
+            st["last_prices"][c["symbol"]] = c["price"]
         for csym, oq in (option_quotes or {}).items():
             mp = oq.get("mid") or oq.get("last")
             if mp and mp > 0:
@@ -1615,8 +1739,12 @@ def process_scan(
                 allow_new_entries
                 or bool(allow_rocket_entries if allow_rocket_entries is not None else allow_new_entries)
                 or (allow_put_entries and ALLOW_PUT_OPTIONS)
+                or (allow_premarket_scalp and PREMARKET_SCALP_ENABLED)
             ):
                 eff_rkt = bool(allow_new_entries if allow_rocket_entries is None else allow_rocket_entries)
+                if allow_premarket_scalp and PREMARKET_SCALP_ENABLED and premarket_candidates:
+                    _create_premarket_scalp_slot(st, premarket_candidates, fx, now, events)
+                    _process_plans(st, prices, fx, now, events)
                 # 1) Önce IV-filtreli CALL (veya kötü piyasada ultra-ayrışan tek süper CALL + izinli ise PUT)
                 if option_selector and (allow_new_entries or eff_rkt or (allow_put_entries and ALLOW_PUT_OPTIONS)):
                     _create_option_trades(
