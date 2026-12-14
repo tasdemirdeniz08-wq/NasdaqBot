@@ -1512,10 +1512,10 @@ def is_us_market_open(now_dt=None):
 def is_entry_window_open(now_dt=None):
     """
     Yeni pozisyon açılışı için yalnızca oturmuş ANA SEANS penceresine izin verir
-    (Pre-Market / After-Hours kör alışlarını ve ilk 15 dk çalkantısını engeller;
+    (Pre-Market / After-Hours kör alışlarını ve ilk 5 dk çalkantısını engeller;
     mevcut pozisyonların stop/TP takibi Pre-Market ve After-Hours'ta kesintisiz sürer):
-    - Pzt-Per: 09:45 - 15:50 ET
-    - Cuma:    09:45 - 14:30 ET (hafta sonu gap riski engeli)
+    - Pzt-Per: 09:35 - 15:50 ET
+    - Cuma:    09:35 - 14:30 ET (hafta sonu gap riski engeli)
     """
     try:
         from zoneinfo import ZoneInfo
@@ -1524,7 +1524,7 @@ def is_entry_window_open(now_dt=None):
             return False
         mins = ny.hour * 60 + ny.minute
         end_min = 870 if ny.weekday() == 4 else 950  # Cuma 14:30 ET, Pzt-Per 15:50 ET
-        return 585 <= mins < end_min
+        return 575 <= mins < end_min
     except Exception:
         return True
 
@@ -1571,7 +1571,7 @@ def get_market_regime():
 def evaluate_entry_shield(regime, market_status, radar=None, macro=None, now_dt=None):
     """
     Tüm yeni pozisyon kalkanlarını tek merkezde değerlendirir:
-    1) Oturmuş Ana Seans penceresi (09:45-15:50 NY; Cuma 14:30) ve ABD tatil kontrolü
+    1) Oturmuş Ana Seans penceresi (09:35-15:50 NY; Cuma 14:30) ve ABD tatil kontrolü
     2) Ayı / Yüksek Risk rejimi (scale <= 0.50)
     3) Gün içi sert NDX satışı (ndx_chg <= -1.20%)
     4) Akıllı piyasa genişliği: < %22 tam kilit; %22-%35 arası NDX >= 0% ise seçici mod, NDX < 0% ise kilit
@@ -2751,11 +2751,11 @@ def _format_option_short(underlying, expiry, strike, side):
 
 def pick_option_contract_from_chain(
     symbol, side, chain_df, expiry, dte, underlying_price, target_price,
-    max_cost_usd=260.0, min_cost_usd=35.0, max_iv_pct=75.0
+    max_cost_usd=280.0, min_cost_usd=35.0, max_iv_pct=85.0
 ):
     """
-    Opsiyon zincirinden ($35-$260 kontrat bütçesi, IV <=%75, dar spread <=%16, likit hacim/OI,
-    ATM/hafif OTM hedef uyumlu) en kaliteli CALL veya PUT kontratını seçer.
+    Opsiyon zincirinden ($35-$280 kontrat bütçesi, IV <=%85, dar spread <=%14, likit hacim/OI,
+    yüksek gamma ATM/yakın-OTM uyumlu) en kaliteli CALL veya PUT kontratını seçer.
     """
     import math
     if chain_df is None or len(chain_df) == 0:
@@ -2769,11 +2769,11 @@ def pick_option_contract_from_chain(
     if side == "CALL":
         min_k = u_px * 0.97
         max_k = max(t_px * 1.05, u_px * 1.15)
-        ideal_k = u_px * 1.03
+        ideal_k = u_px * 1.02
     else:
-        min_k = min(t_px * 0.97, u_px * 0.88)
+        min_k = min(t_px * 0.95, u_px * 0.85)
         max_k = u_px * 1.03
-        ideal_k = u_px * 0.97
+        ideal_k = u_px * 0.98
 
     cands = []
     for _, row in chain_df.iterrows():
@@ -2788,7 +2788,7 @@ def pick_option_contract_from_chain(
         if entry_px <= 0:
             continue
         spread_pct = ((ask - bid) / ask) if (bid > 0 and ask > 0) else 0.08
-        if bid > 0 and ask > 0 and spread_pct > 0.16:
+        if bid > 0 and ask > 0 and spread_pct > 0.14:
             continue
         mid = ((bid + ask) / 2.0) if (bid > 0 and ask > 0) else entry_px
         cost_usd = entry_px * 100.0
@@ -2835,8 +2835,8 @@ def pick_option_contract_from_chain(
     return cands[0][1]
 
 
-def select_best_option_contract(symbol, side, underlying_price, target_price, max_cost_usd=260.0, min_cost_usd=35.0, max_iv_pct=75.0):
-    """Yahoo Finance opsiyon zincirinden 21-45 gün vadeli (yedek 14-60 gün, IV <= %75) en likit CALL/PUT kontratını seçer."""
+def select_best_option_contract(symbol, side, underlying_price, target_price, max_cost_usd=280.0, min_cost_usd=35.0, max_iv_pct=85.0):
+    """Yahoo Finance opsiyon zincirinden 7-21 gün yüksek gamma (yedek 22-45 gün, IV <= %85) en likit CALL/PUT kontratını seçer."""
     try:
         import yfinance as yf
         tk = yf.Ticker(symbol)
@@ -2848,9 +2848,9 @@ def select_best_option_contract(symbol, side, underlying_price, target_price, ma
         for e in exps:
             try:
                 dte = (datetime.strptime(e[:10], "%Y-%m-%d").date() - today).days
-                if 21 <= dte <= 45:
+                if 7 <= dte <= 21:
                     primary.append((dte, e))
-                elif 14 <= dte <= 60:
+                elif 22 <= dte <= 45:
                     fallback.append((dte, e))
             except Exception:
                 continue
@@ -3055,7 +3055,7 @@ def _enrich_with_options_and_news(setups, top_n=22, priority_symbols=None):
         except ImportError:
             chart_ai = None
 
-    allow_puts = os.getenv("PAPER_ALLOW_PUTS", "0") == "1"
+    allow_puts = os.getenv("PAPER_ALLOW_PUTS", "1") == "1"
     prio_set = {str(x).upper() for x in (priority_symbols or []) if x}
     prio_list = [s for s in setups if s["symbol"].upper() in prio_set]
     rocket_list = sorted(
@@ -3067,13 +3067,13 @@ def _enrich_with_options_and_news(setups, top_n=22, priority_symbols=None):
     if allow_puts:
         bear_pool = [
             s for s in setups
-            if float(s.get("price") or 0) >= MIN_DAYTRADE_PRICE
+            if float(s.get("price") or 0) >= 5.0
             and (float(s.get("dollar_vol") or 0) == 0 or float(s.get("dollar_vol") or 0) >= MIN_DOLLAR_VOL)
-            and float(s.get("change") or 0) >= -18.0
+            and float(s.get("change") or 0) >= -28.0
         ]
         bear_pool.sort(key=lambda x: -int(x.get("bear_score", 0)))
-        pool = prio_list + rocket_list + bull_list[:16] + bear_pool[:6] + setups
-        cap = max(top_n, 24) + len(prio_list)
+        pool = prio_list + rocket_list + bull_list[:16] + bear_pool[:8] + setups
+        cap = max(top_n, 26) + len(prio_list)
     else:
         pool = prio_list + rocket_list + bull_list[:20] + setups
         cap = max(top_n, 22) + len(prio_list)

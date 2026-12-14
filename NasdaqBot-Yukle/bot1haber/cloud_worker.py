@@ -1079,12 +1079,12 @@ def main():
             core_pos_count = sum(1 for p in _st0.get("positions", []) if p.get("is_core_etf"))
             if is_hybrid:
                 if core_pos_count == 0:
-                    act_exp_frac, act_opt_slots, act_stk_slots = 0.94, 2, 3
+                    act_exp_frac, act_opt_slots, act_stk_slots = 0.95, 3, 2
                 elif core_pos_count == 1:
-                    act_exp_frac, act_opt_slots, act_stk_slots = 0.62, 2, 2
+                    act_exp_frac, act_opt_slots, act_stk_slots = 0.65, 2, 1
                 else:
-                    act_exp_frac, act_opt_slots, act_stk_slots = (1.0 - _pt.HYBRID_CORE_FRAC + 0.02), 1, 1
-                print(f"Hibrit Dağılım: Core={core_pos_count} ETF -> Aktif Tavan %{int(act_exp_frac*100)} (Hisse:{act_stk_slots}, CALL:{act_opt_slots}, Roket:1)")
+                    act_exp_frac, act_opt_slots, act_stk_slots = 0.40, 2, 1
+                print(f"Hibrit Dağılım: Core={core_pos_count} ETF -> Aktif Tavan %{int(act_exp_frac*100)} (Hisse:{act_stk_slots}, OPS(CALL/PUT):{act_opt_slots}, Roket:1)")
             else:
                 act_exp_frac, act_opt_slots, act_stk_slots = None, None, None
             res = _pt.process_scan(
