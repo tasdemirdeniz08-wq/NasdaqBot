@@ -23,7 +23,7 @@ ALLOW_PUT_OPTIONS = os.getenv("PAPER_ALLOW_PUTS", "1") == "1"  # Turbo Çift Yö
 NEWS_GATE_ENABLED = os.getenv("PAPER_NEWS_GATE", "1") == "1"
 NEWS_STRICT_OPTIONS = os.getenv("PAPER_NEWS_STRICT_OPTIONS", "1") == "1"
 NEWS_STRICT_STOCKS = os.getenv("PAPER_NEWS_STRICT_STOCKS", "1") == "1"
-OPTION_CALL_MAX_CHG_PCT = float(os.getenv("PAPER_CALL_MAX_CHG_PCT", "12.0"))
+OPTION_CALL_MAX_CHG_PCT = float(os.getenv("PAPER_CALL_MAX_CHG_PCT", "16.0"))
 POST_ENTRY_VETO_EXIT = os.getenv("PAPER_POST_ENTRY_VETO_EXIT", "1") == "1"
 MIN_SCORE = int(os.getenv("PAPER_MIN_SCORE", "80"))          # Sadece A/A+ kaliteli (80+) ve doğrulanmış sinyallere gir
 MAX_OPEN = int(os.getenv("PAPER_MAX_POSITIONS", "6"))        # Tam nakit kullanımında max odaklı slot
@@ -36,7 +36,7 @@ MAX_POSITION_FRAC = float(os.getenv("PAPER_MAX_POS_FRAC", "0.26"))  # Tek pozisy
 MAX_EXPOSURE_FRAC = float(os.getenv("PAPER_MAX_EXPOSURE", "1.00"))  # Rejim ölçeğiyle dinamik toplam maruziyet
 COMMISSION_PER_ORDER = float(os.getenv("PAPER_COMMISSION_USD", "1.50"))  # Hisse alış/satış başına komisyon ($1.50)
 OPTION_COMMISSION_PER_CONTRACT = float(os.getenv("PAPER_OPTION_COMM_USD", "1.00"))  # Opsiyon kontrat başı komisyon ($1.00)
-OPTION_MAX_USD = float(os.getenv("PAPER_OPTION_MAX_USD", "280.0"))       # Tek opsiyon girişi üst sınırı (orta/büyük hisseleri de kapsar)
+OPTION_MAX_USD = float(os.getenv("PAPER_OPTION_MAX_USD", "300.0"))       # Tek opsiyon girişi üst sınırı (orta/büyük hisseleri de kapsar)
 OPTION_MAX_LOSS_FRAC = float(os.getenv("PAPER_OPTION_MAX_LOSS", "0.35")) # Opsiyon sert risk tabanı (-%35)
 OPTION_TP_FRAC = float(os.getenv("PAPER_OPTION_TP", "0.80"))             # Opsiyon ilk kâr kilidi/kısmi al eşiği (+%80; sonrası tavansız izleyen stop!)
 OPTION_SLIP = float(os.getenv("PAPER_OPTION_SLIP", "0.015"))             # Canlı bid yoksa %1.5 opsiyon spread kesintisi
@@ -50,11 +50,13 @@ ROCKET_SLOT_ENABLED = os.getenv("PAPER_ROCKET_SLOT", "1") == "1"
 ROCKET_MAX_SLOTS = int(os.getenv("PAPER_ROCKET_MAX_SLOTS", "1"))
 ROCKET_MAX_USD = float(os.getenv("PAPER_ROCKET_MAX_USD", "130.0"))
 ROCKET_MIN_USD = float(os.getenv("PAPER_ROCKET_MIN_USD", "95.0"))
-# Pre-Market Gap & Scalp Slotu (07:00-09:15 ET / 15:00-17:15 TR, sadece AL haberli +%15..+%45, 17:25 TR otomatik cikis)
+# Pre-Market Gap & Scalp Slotu (07:00-09:15 ET / 15:00-17:15 TR, +%10..+%55 koşucu, 17:25 TR otomatik cikis)
 PREMARKET_SCALP_ENABLED = os.getenv("PAPER_PM_SCALP", "1") == "1"
 PREMARKET_SCALP_MAX_SLOTS = int(os.getenv("PAPER_PM_SCALP_SLOTS", "1"))
-PREMARKET_SCALP_MAX_USD = float(os.getenv("PAPER_PM_SCALP_MAX_USD", "140.0"))
-PREMARKET_SCALP_MIN_USD = float(os.getenv("PAPER_PM_SCALP_MIN_USD", "95.0"))
+PREMARKET_SCALP_MAX_USD = float(os.getenv("PAPER_PM_SCALP_MAX_USD", "180.0"))
+PREMARKET_SCALP_MIN_USD = float(os.getenv("PAPER_PM_SCALP_MIN_USD", "120.0"))
+PREMARKET_MIN_CHG_PCT = float(os.getenv("PAPER_PM_MIN_CHG", "10.0"))
+PREMARKET_MAX_CHG_PCT = float(os.getenv("PAPER_PM_MAX_CHG", "55.0"))
 PREMARKET_EXIT_NY_MIN = int(os.getenv("PAPER_PM_EXIT_NY_MIN", "565"))  # 09:25 ET = 17:25 TR
 # Hisse ve opsiyon dayanak stop mesafesi üst sınırı (-%8 .. -%10.5)
 MAX_STOP_FRAC = float(os.getenv("PAPER_MAX_STOP_FRAC", "0.105"))
@@ -62,11 +64,12 @@ TIER_SPLIT = (1.00,)             # Tek temiz anlık giriş (emir bölüp 3x komi
 PEAK_TRAIL_PCT = float(os.getenv("PAPER_PEAK_TRAIL", "0.050"))  # TP1 sonrası hissede zirveden %5.0 izleyen stop
 PLAN_TTL_CRYPTO = 1 * 86400
 PLAN_TTL_DEFAULT = 1 * 86400     # 24 saatte dolmayan bekleyen planlar iptal edilip nakit serbest kalır
-MAX_HOLD = int(os.getenv("PAPER_MAX_HOLD_DAYS", "15")) * 86400  # Trend hisselerine 15 gün nefes payı
+MAX_HOLD = int(os.getenv("PAPER_MAX_HOLD_DAYS", "8")) * 86400  # Yatay/zarardaki hisselere 8 gün sınır
+ROCKET_MAX_HOLD = int(os.getenv("PAPER_ROCKET_MAX_HOLD_HOURS", "48")) * 3600  # 48s içinde +%5 yapamayan roketi kapat
 COOLDOWN_AFTER_CLOSE = 24 * 3600
 DAILY_MAX_LOSS_FRAC = float(os.getenv("PAPER_DAILY_MAX_LOSS", "0.10"))  # Günlük -%10 zarar devre kesici
-TRAIL_TRIGGER_PCT = float(os.getenv("PAPER_TRAIL_TRIGGER", "0.045"))    # +%4.5 kârda komisyon üstü kâr kilidi devreye girer
-TRAIL_LOCK_PCT = float(os.getenv("PAPER_TRAIL_LOCK", "0.025"))          # Stop en az +%2.5 net artıya kilitlenir
+TRAIL_TRIGGER_PCT = float(os.getenv("PAPER_TRAIL_TRIGGER", "0.060"))    # +%6.0 kârda komisyon üstü kâr kilidi devreye girer
+TRAIL_LOCK_PCT = float(os.getenv("PAPER_TRAIL_LOCK", "0.028"))          # Stop en az +%2.8 net artıya kilitlenir
 ROTATE_MIN_HOLD_SEC = 18 * 3600  # 18 saattir yerinde sayan hisse sıcak rokete yer açabilir
 MAX_CURVE_POINTS = 4000
 SUMMARY_HOUR_UTC = 18         # Günlük özet: 21:00 (TR saati)
@@ -276,8 +279,13 @@ def _close_position(st, pos, price, fx, reason, now, events, is_bid=False):
     st["cooldown"][pos["symbol"]] = now
     if pos.get("underlying"):
         st["cooldown"][pos["underlying"]] = now
-    # 3 Üst Üste Stop-Loss = 24 Saat Soğuma Modu
-    if pnl < 0 and "STOP-LOSS" in str(reason).upper():
+    # 3 Üst Üste Stop-Loss = 24 Saat Soğuma Modu (yalnızca gerçek zarar stopları sayılır; kâr kilidi/izleyen stop hariç)
+    r_up = str(reason).upper()
+    is_real_stop = (
+        ("STOP-LOSS" in r_up or "RİSK TABANI" in r_up)
+        and ("KÂR KİLİDİ" not in r_up and "İZLEYEN" not in r_up and "BAŞABAŞ" not in r_up)
+    )
+    if pnl < 0 and is_real_stop:
         st["consec_stops"] = int(st.get("consec_stops", 0)) + 1
         if st["consec_stops"] >= 3:
             st["pause_until"] = int(now + 86400)
@@ -343,13 +351,17 @@ def _manage_option_position(st, pos, prices, fx, now, events, option_quotes=None
         _close_position(st, pos, exit_px, fx, f"🛡️ OPSİYON RİSK TABANI (-%{int(OPTION_MAX_LOSS_FRAC*100)})", now, events, is_bid=has_bid)
         return
 
-    # 2) Vade koruma (son 7 günde theta hızlanmadan çıkış)
+    # 2) Vade koruma (son 2 günde theta/pin riski) + yatay theta çürümesi koruması
+    avg_e_opt = float(pos.get("avg_entry") or 0)
     if dte <= OPTION_MIN_DTE_EXIT:
         _close_position(st, pos, exit_px, fx, f"⌛ OPSİYON VADE KORUMASI ({dte}g)", now, events, is_bid=has_bid)
         return
+    hold_sec = max(0.0, float(now) - float(pos.get("opened") or now))
+    if avg_e_opt > 0 and hold_sec >= 5 * 86400 and dte <= 7 and exit_px <= avg_e_opt * 0.90:
+        _close_position(st, pos, exit_px, fx, f"⌛ OPSİYON THETA KORUMASI ({dte}g)", now, events, is_bid=has_bid)
+        return
 
     # 2b) Opsiyon Süper Hedef (+%300) & +%80 Kâr Kilidi (tavansız koşucu koruma)
-    avg_e_opt = float(pos.get("avg_entry") or 0)
     if avg_e_opt > 0 and exit_px >= avg_e_opt * 4.00:
         _close_position(st, pos, exit_px, fx, "🎯 OPSİYON SÜPER HEDEF (+%300)", now, events, is_bid=has_bid)
         return
@@ -421,9 +433,11 @@ def _manage_option_position(st, pos, prices, fx, now, events, option_quotes=None
         pos["opt_trail_stop"] = round(new_tr, 4)
 
 
-def _manage_positions(st, prices, fx, now, events, allow_new_entries=True, option_quotes=None):
+def _manage_positions(st, prices, fx, now, events, allow_new_entries=True, option_quotes=None, extended_hours=False):
     for pos in list(st["positions"]):
         if pos.get("is_option"):
+            if extended_hours:
+                continue
             _manage_option_position(st, pos, prices, fx, now, events, option_quotes=option_quotes)
             continue
 
@@ -459,25 +473,36 @@ def _manage_positions(st, prices, fx, now, events, allow_new_entries=True, optio
             except Exception:
                 pass
 
-        # 1) Stop
-        if p <= pos["stop"]:
-            reason = {0: "STOP-LOSS", 1: "BAŞABAŞ STOP", 2: "İZLEYEN STOP"}.get(pos["tp_hit"], "STOP")
+        # 1) Stop (Pre/After-Hours'ta regular swing hisselerde %0.5 fitil tamponu)
+        stop_trig = pos["stop"] * (0.995 if (extended_hours and not is_pm) else 1.0)
+        if p <= stop_trig:
+            if pos.get("tp_hit", 0) >= 2:
+                reason = "İZLEYEN STOP"
+            elif pos.get("tp_hit", 0) == 1:
+                reason = "TP1 SONRASI İZLEYEN STOP"
+            elif pos.get("profit_locked"):
+                reason = "KÂR KİLİDİ STOP"
+            else:
+                reason = "STOP-LOSS"
             _close_position(st, pos, p, fx, reason, now, events)
             continue
 
         # 2) Zaman stopu (sadece yatay/zararda kalan işlemlerde; kârdaki trendi kesme!)
         avg_e = pos.get("avg_entry", 0)
-        if now - pos["opened"] > MAX_HOLD and (avg_e <= 0 or p < avg_e * 1.025):
+        is_rkt = bool(pos.get("is_rocket"))
+        if is_rkt and (now - pos["opened"] > ROCKET_MAX_HOLD) and (avg_e <= 0 or p < avg_e * 1.05):
+            _close_position(st, pos, p, fx, f"ROKET ZAMAN STOPU ({ROCKET_MAX_HOLD // 3600} saat)", now, events)
+            continue
+        if (not is_rkt) and (now - pos["opened"] > MAX_HOLD) and (avg_e <= 0 or p < avg_e * 1.03):
             _close_position(st, pos, p, fx, f"ZAMAN STOPU ({MAX_HOLD // 86400} gün)", now, events)
             continue
 
         # Komisyon + kayma sonrası gerçekten net yeşil bırakacak minimum stop kilidi
         inv = max(float(pos.get("invested_usd") or 200.0), 100.0)
-        min_green_frac = max(TRAIL_LOCK_PCT, (2.0 * COMMISSION_PER_ORDER / inv) + 2.0 * (FEE + SLIP) + 0.005)
+        min_green_frac = max(TRAIL_LOCK_PCT, (2.0 * COMMISSION_PER_ORDER / inv) + 2.0 * (FEE + max(SLIP, _active_slip)) + 0.010)
 
         # 2b) Zirve takibi + Dinamik İzleyen Stop
         pos["peak_price"] = max(pos.get("peak_price", p), p)
-        is_rkt = bool(pos.get("is_rocket"))
         trail_frac = 0.04 if is_pm else (0.07 if is_rkt else PEAK_TRAIL_PCT)
         if pos["tp_hit"] >= 1:
             trail_stop = max(avg_e * (1.0 + min_green_frac), pos["peak_price"] * (1.0 - trail_frac))
@@ -498,15 +523,12 @@ def _manage_positions(st, prices, fx, now, events, allow_new_entries=True, optio
                 elif gain_frac >= 0.05:
                     lock_stop = avg_e * (1.0 + min_green_frac)
                     lock_lbl = f"+%{min_green_frac*100:.1f}"
-            elif not is_rkt and gain_frac >= 0.13:
-                lock_stop = max(avg_e * 1.095, pos["peak_price"] * 0.955)
+            elif not is_rkt and gain_frac >= 0.14:
+                lock_stop = max(avg_e * 1.095, pos["peak_price"] * 0.950)
                 lock_lbl = "+%9.5"
-            elif not is_rkt and gain_frac >= 0.085:
-                lock_stop = max(avg_e * 1.055, pos["peak_price"] * 0.960)
+            elif not is_rkt and gain_frac >= 0.095:
+                lock_stop = max(avg_e * 1.055, pos["peak_price"] * 0.955)
                 lock_lbl = "+%5.5"
-            elif not is_rkt and gain_frac >= 0.060:
-                lock_stop = avg_e * max(1.038, 1.0 + min_green_frac)
-                lock_lbl = "+%3.8"
             elif is_rkt and gain_frac >= 0.12:
                 lock_stop = avg_e * 1.06
                 lock_lbl = "+%6.0"
@@ -522,21 +544,31 @@ def _manage_positions(st, prices, fx, now, events, allow_new_entries=True, optio
                 )
                 _log(st, f"KÂR KİLİDİ {pos['short']} ({lock_lbl}) stop -> {lock_stop:.4f}")
 
-        # 3) Kâr al kademesi (Pre-Market & Normal: %40 sat | Roket: %25 sat)
+        # 3) Kâr al kademesi (komisyon-akıllı: küçük bilette kısmi satış yerine tam pozisyonu sıkı kilitle)
         if pos["tp_hit"] == 0 and pos["qty"] > 1e-12 and p >= pos["tp1"]:
             take_frac = 0.40 if is_pm else (0.25 if is_rkt else 0.40)
             sell_qty = take_frac * pos["orig_qty"]
-            usd = _sell(st, pos, sell_qty, p, fx)
+            est_sell_usd = _pos_value_usd({"qty": sell_qty, "currency": cur, "multiplier": 1}, p, fx)
+            est_rem_usd = _pos_value_usd({"qty": max(0.0, pos["qty"] - sell_qty), "currency": cur, "multiplier": 1}, p, fx)
             pos["tp_hit"] = 1
-            pos["stop"] = max(pos["stop"], avg_e * (1.0 + min_green_frac), pos["peak_price"] * (1.0 - trail_frac))
             _cancel_plan_for_symbol(st, pos["symbol"])
-            events.append(
-                f"🎯 *SANAL KÂR AL TP1 (%{int(take_frac*100)}) — {pos['short']}*\n"
-                f"Fiyat: `{_fmt(p, cur)}` | Satılan: `{usd:.2f}$` | Kalan %{int((1-take_frac)*100)} izleyen stop: `{_fmt(pos['stop'], cur)}` (zirveden -%{trail_frac*100:.1f})"
-            )
-            _log(st, f"TP1 (%{int(take_frac*100)}) {pos['short']} @ {p}")
-            if pos["qty"] <= 1e-12:
-                _close_position(st, pos, p, fx, "TP1 (tam çıkış)", now, events)
+            if est_sell_usd < 85.0 or est_rem_usd < 85.0:
+                pos["stop"] = max(pos["stop"], avg_e * max(1.07, 1.0 + min_green_frac), pos["peak_price"] * (1.0 - trail_frac))
+                events.append(
+                    f"🔒 *TP1 KÂR KİLİDİ (%100 KORUMA) — {pos['short']}*\n"
+                    f"Fiyat: `{_fmt(p, cur)}` | Küçük bilette ekstra komisyon yakmadan tam pozisyon izleyen stop: `{_fmt(pos['stop'], cur)}`"
+                )
+                _log(st, f"TP1 KİLİT {pos['short']} @ {p} -> stop {pos['stop']:.4f}")
+            else:
+                usd = _sell(st, pos, sell_qty, p, fx)
+                pos["stop"] = max(pos["stop"], avg_e * (1.0 + min_green_frac), pos["peak_price"] * (1.0 - trail_frac))
+                events.append(
+                    f"🎯 *SANAL KÂR AL TP1 (%{int(take_frac*100)}) — {pos['short']}*\n"
+                    f"Fiyat: `{_fmt(p, cur)}` | Satılan: `{usd:.2f}$` | Kalan %{int((1-take_frac)*100)} izleyen stop: `{_fmt(pos['stop'], cur)}` (zirveden -%{trail_frac*100:.1f})"
+                )
+                _log(st, f"TP1 (%{int(take_frac*100)}) {pos['short']} @ {p}")
+                if pos["qty"] <= 1e-12:
+                    _close_position(st, pos, p, fx, "TP1 (tam çıkış)", now, events)
 
         # 4) Kazanan Hisseye Ekleme (Pyramiding — yalnızca yeni giriş kalkanı açıkken, TP1 sonrası +%4 devamında)
         if (
@@ -657,32 +689,22 @@ def _process_plans(st, prices, fx, now, events):
             st["plans"] = [x for x in st["plans"] if x["id"] != plan["id"]]
 
 
-def _rotate_stagnant_if_needed(st, setups, prices, fx, now, events):
+def _rotate_stagnant_if_needed(st, setups, prices, fx, now, events, max_stk_cap=None):
     """
     Akıllı Slot Değişimi (Smart Rotation):
-    Nakit < $150 veya slotlar doluyken taze bir 88+ puanlı ve +%2.5+ yükselen sıcak roket çıkarsa,
-    18+ saattir yerinde sayan (-%4.5 ile +%1.5 arası sıkışmış) en hantal hisseyi kapatıp nakdi sıcak fırsata açar.
+    Nakit < $200, hisse/toplam slot dolu veya 72+ saattir yerinde sayan (-%4.5..+%1.5) hisse varken
+    taze trend/haber onaylı güçlü aday çıkarsa, en hantal hisseyi kapatıp nakdi sıcak fırsata açar.
+    Core ETF, Opsiyon ve Pre-Market Scalp pozisyonlarına kesinlikle dokunmaz.
     """
     active_syms = {p["symbol"] for p in st["positions"]} | {p["symbol"] for p in st["plans"]}
-    need_room = (st["cash"] < 150.0) or (len(active_syms) >= MAX_OPEN)
-    if not need_room or not st["positions"]:
-        return
-
-    hot_cands = [
-        s for s in setups
-        if s.get("score", 0) >= 88
-        and s.get("change", 0) >= 2.5
-        and s.get("tradeable", True) is not False
-        and s.get("earnings_warning") is not True
-        and _passes_news_gate(s, side="STOCK")
-        and s["symbol"] not in active_syms
-        and (now - st["cooldown"].get(s["symbol"], 0) >= COOLDOWN_AFTER_CLOSE)
-    ]
-    if not hot_cands:
+    if not st["positions"]:
         return
 
     stagnant = []
+    has_aged_stagnant = False
     for pos in st["positions"]:
+        if pos.get("is_core_etf") or pos.get("is_option") or pos.get("is_premarket_scalp"):
+            continue
         if pos.get("tp_hit", 0) >= 1:
             continue
         age = now - pos.get("opened", now)
@@ -694,11 +716,50 @@ def _rotate_stagnant_if_needed(st, setups, prices, fx, now, events):
             continue
         pct = (p / pos["avg_entry"] - 1.0) * 100.0
         if -4.5 <= pct <= 1.5:
-            # En hantal + en büyük nakit kilitleyen pozisyonu öne al
+            if age >= 72 * 3600:
+                has_aged_stagnant = True
             stagnant.append((pos["invested_usd"], age, pos, p))
 
     if not stagnant:
         return
+
+    stock_count = sum(
+        1 for p in st["positions"] + st["plans"]
+        if not p.get("is_core_etf") and not p.get("is_option")
+    )
+    eff_stk_cap = max_stk_cap if max_stk_cap is not None else MAX_STOCK_SLOTS
+    need_room = (
+        (st["cash"] < 200.0)
+        or (stock_count >= eff_stk_cap)
+        or (len(active_syms) >= MAX_OPEN)
+        or has_aged_stagnant
+    )
+    if not need_room:
+        return
+
+    hot_cands = []
+    for s in setups:
+        if s.get("score", 0) < 84 or s.get("change", 0) < 2.0:
+            continue
+        if s.get("tradeable", True) is False or s.get("earnings_warning") is True:
+            continue
+        if not _passes_news_gate(s, side="STOCK"):
+            continue
+        px = float(s.get("price") or 0)
+        if px <= 0:
+            continue
+        if s.get("vwap") and px < float(s["vwap"]):
+            continue
+        if s.get("ema20") and px <= float(s["ema20"]):
+            continue
+        if s.get("ema20") and s.get("ema50") and float(s["ema20"]) < float(s["ema50"]):
+            continue
+        if s["symbol"] in active_syms or (now - st["cooldown"].get(s["symbol"], 0) < COOLDOWN_AFTER_CLOSE):
+            continue
+        hot_cands.append(s)
+    if not hot_cands:
+        return
+
     stagnant.sort(key=lambda x: (-x[0], -x[1]))
     _, _, victim, cur_p = stagnant[0]
     hot = sorted(hot_cands, key=lambda x: (-x["score"], -x["change"]))[0]
@@ -797,14 +858,14 @@ def _create_rocket_slot(st, setups, fx, now, events, regime_scale=1.0, max_activ
 
 
 def _create_premarket_scalp_slot(st, pm_candidates, fx, now, events):
-    """Pre-Market (07:00-09:15 ET) yalnızca Groq AL haberli +%15..+%45 koşucusuna küçük scalp bileti açar (17:25 TR otomatik kapanış)."""
+    """Pre-Market (07:00-09:15 ET) vetosuz AL haberli veya güçlü kurumsal hacimli +%10..+%55 koşucusuna scalp bileti açar (17:25 TR otomatik kapanış)."""
     if not PREMARKET_SCALP_ENABLED or not pm_candidates or st["cash"] < PREMARKET_SCALP_MIN_USD:
         return
     pm_slots = sum(1 for p in st["positions"] + st["plans"] if p.get("is_premarket_scalp"))
     if pm_slots >= PREMARKET_SCALP_MAX_SLOTS:
         return
     equity = _equity(st, fx)
-    budget = min(equity * 0.14, PREMARKET_SCALP_MAX_USD, st["cash"])
+    budget = min(equity * 0.18, PREMARKET_SCALP_MAX_USD, st["cash"])
     if budget < PREMARKET_SCALP_MIN_USD:
         return
 
@@ -818,11 +879,9 @@ def _create_premarket_scalp_slot(st, pm_candidates, fx, now, events):
         sym = str(s.get("symbol") or "").upper()
         if not sym or sym in held_underlyings or (now - st["cooldown"].get(sym, 0) < COOLDOWN_AFTER_CLOSE):
             continue
-        if s.get("news_veto"):
-            continue
         verdict = str(s.get("news_verdict") or "").strip().upper()
         cat = str(s.get("news_catalyst") or "").strip().upper()
-        if verdict == "UZAK_DUR" or not (verdict == "AL" or cat == "BULL"):
+        if s.get("news_veto") or verdict == "UZAK_DUR":
             continue
         price = float(s.get("price") or 0)
         pm_chg = float(s.get("pm_change_pct") if s.get("pm_change_pct") is not None else (s.get("change") or 0))
@@ -830,20 +889,30 @@ def _create_premarket_scalp_slot(st, pm_candidates, fx, now, events):
         pm_dvol = float(s.get("pm_dollar_vol") or s.get("dollar_vol") or 0)
         clv = s.get("clv")
         vwap = float(s.get("vwap") or 0)
-        if not (3.0 <= price <= 300.0 and 15.0 <= pm_chg <= 45.0):
+        if not (3.0 <= price <= 300.0 and PREMARKET_MIN_CHG_PCT <= pm_chg <= PREMARKET_MAX_CHG_PCT):
             continue
-        if pm_vol < 150_000 or pm_dvol < 1_500_000:
+        if pm_vol < 100_000 or pm_dvol < 1_000_000:
             continue
-        if vwap > 0 and price < vwap * 0.995:
+        if vwap > 0 and price < vwap * 0.99:
             continue
-        if clv is not None and float(clv) < 0.65:
+        if clv is not None and float(clv) < 0.58:
             continue
-        cands.append((int(s.get("news_strength") or 0), pm_dvol, pm_chg, s))
+        is_al = (verdict == "AL" or cat == "BULL")
+        strong_flow = (
+            pm_dvol >= 5_000_000
+            and pm_vol >= 300_000
+            and pm_chg >= 12.0
+            and (clv is None or float(clv) >= 0.70)
+        )
+        if not (is_al or strong_flow):
+            continue
+        cands.append((1 if is_al else 0, int(s.get("news_strength") or 0), pm_dvol, pm_chg, s))
 
     if not cands:
         return
-    cands.sort(key=lambda x: (-x[0], -x[1], -x[2]))
-    s = cands[0][3]
+    cands.sort(key=lambda x: (-x[0], -x[1], -x[2], -x[3]))
+    is_al_pick = bool(cands[0][0])
+    s = cands[0][4]
     price = float(s["price"])
     pm_chg = float(s.get("pm_change_pct") if s.get("pm_change_pct") is not None else (s.get("change") or 0))
     pm_vol = int(s.get("pm_vol") or 0)
@@ -854,16 +923,17 @@ def _create_premarket_scalp_slot(st, pm_candidates, fx, now, events):
 
     st["seq"] += 1
     pid = f"PM{st['seq']}"
+    pm_tag = "📰Haber-AL" if is_al_pick else "⚡Hacim-Kopuş"
     plan = {
         "id": pid, "symbol": s["symbol"], "short": s.get("short", s["symbol"]),
         "category": s.get("category", "NASDAQ"), "sector": s.get("sector", "NASDAQ"),
         "currency": s.get("currency", "$"), "tv_symbol": s.get("tv_symbol", f"NASDAQ:{s['symbol']}"),
         "score": int(s.get("score") or 85),
-        "tags": ["🌅PreMarket", "📰Haber-AL"], "is_rocket": False, "is_premarket_scalp": True,
+        "tags": ["🌅PreMarket", pm_tag], "is_rocket": False, "is_premarket_scalp": True,
         "created": int(now), "expires": int(now + PLAN_TTL_DEFAULT), "price_at_plan": price,
         "stop": stop, "tp1": tp1, "tp2": tp2, "tp3": tp3,
         "reserved": round(budget, 4), "budget": round(budget, 2),
-        "news_verdict": "AL",
+        "news_verdict": "AL" if is_al_pick else str(s.get("news_verdict") or "BEKLE"),
         "news_reason": s.get("news_reason", ""),
         "latest_news": s.get("latest_news", ""),
         "tiers": [{"kind": "market", "price": price, "usd": round(budget, 4), "filled": False}],
@@ -872,7 +942,8 @@ def _create_premarket_scalp_slot(st, pm_candidates, fx, now, events):
     st["plans"].append(plan)
     news_lines = []
     if s.get("news_reason"):
-        news_lines.append(f"📰 *Haber Kararı (AL):* _{s['news_reason'][:95]}_")
+        nv_lbl = "AL" if is_al_pick else "Hacim"
+        news_lines.append(f"📰 *Haber Kararı ({nv_lbl}):* _{s['news_reason'][:95]}_")
     if s.get("latest_news"):
         news_lines.append(f"🗞️ _{s['latest_news'][:85]}_")
     news_txt = ("\n" + "\n".join(news_lines)) if news_lines else ""
@@ -924,11 +995,11 @@ def _passes_news_gate(s, side="STOCK"):
             )
         if side == "ROCKET":
             return (
-                sc >= 70
-                and rvol >= 6.0
-                and dvol >= 8_000_000
+                sc >= 72
+                and rvol >= 4.5
+                and dvol >= 5_000_000
                 and above_vwap
-                and (clv is None or float(clv) >= 0.72)
+                and (clv is None or float(clv) >= 0.68)
             )
         # side == "STOCK"
         if NEWS_STRICT_STOCKS and os.getenv("PAPER_NEWS_STRICT_STOCKS", "1") == "2":
@@ -969,7 +1040,7 @@ def _create_option_trades(
     st, setups, fx, now, events, option_selector,
     allow_calls=True, allow_puts=False, regime_scale=1.0,
     max_opt_cap=None, max_active_exposure_frac=None,
-    allow_decoupled_calls=False,
+    allow_decoupled_calls=False, allow_news_puts=False,
 ):
     """Haber katalizörü + kırılım + ana trend uyumuna göre IV-filtreli CALL (ve opsiyonel PUT) opsiyonu açar."""
     if not option_selector or st["cash"] < 55.0:
@@ -1004,11 +1075,11 @@ def _create_option_trades(
                 continue
             has_news = (str(s.get("news_verdict") or "").upper() == "AL" or s.get("news_catalyst") == "BULL")
             has_pead = bool(s.get("pead_breakout"))
-            # Kötü piyasada endeksten >= %4 ayrışan + (AL/PEAD) VEYA >= %6 ayrışan + 90+ skorlu elit liderlere max 2 CALL
+            # Kötü piyasada endeksten >= %3 ayrışan + (AL/PEAD) VEYA >= %4.5 ayrışan + 86+ skorlu elit liderlere max 2 CALL
             if not allow_calls:
                 rs_ndx = float(s.get("rs_vs_ndx") or 0)
                 sc_now = int(s.get("score") or 0)
-                ok_decoupled = (rs_ndx >= 4.0 and (has_news or has_pead)) or (rs_ndx >= 6.0 and sc_now >= 90)
+                ok_decoupled = (rs_ndx >= 3.0 and (has_news or has_pead)) or (rs_ndx >= 4.5 and sc_now >= 86)
                 if not ok_decoupled:
                     continue
                 if sum(1 for _, sd, _ in opt_cands if sd == "CALL") >= 2:
@@ -1033,7 +1104,7 @@ def _create_option_trades(
             rank = sc + (12 if has_news else 0) + (10 if has_pead else 0) + max(0, int(s.get("news_strength") or 0)) + (8 if s.get("orb_breakout") else 0)
             opt_cands.append((rank, "CALL", s))
 
-    if allow_puts and ALLOW_PUT_OPTIONS:
+    if (allow_puts or allow_news_puts) and ALLOW_PUT_OPTIONS:
         for s in setups:
             if not s.get("enriched") or s.get("earnings_warning"):
                 continue
@@ -1045,16 +1116,19 @@ def _create_option_trades(
             if s.get("ema20") and price > float(s["ema20"]):
                 continue
             has_news = (str(s.get("news_verdict") or "").upper() == "UZAK_DUR" or bool(s.get("news_veto")) or s.get("news_catalyst") == "BEAR")
+            chg_v = float(s.get("change") or 0)
+            if (not allow_puts) and not (has_news and chg_v <= -3.5):
+                continue
             if (not has_news) and s.get("ema20") and s.get("ema50") and float(s["ema20"]) > float(s["ema50"]):
                 continue
             if s.get("vwap") and price > float(s["vwap"]):
                 continue
             if s.get("clv") is not None and float(s["clv"]) > 0.45:
                 continue
-            if float(s.get("change") or 0) > -2.0 or float(s.get("vol_ratio") or 1.0) < 1.2:
+            if chg_v > -1.8 or float(s.get("vol_ratio") or 1.0) < 1.15:
                 continue
             bsc = int(s.get("bear_score", 0))
-            if not (bsc >= 74 or (bsc >= 66 and has_news)):
+            if not (bsc >= 70 or (bsc >= 64 and has_news)):
                 continue
             rank = bsc + (14 if has_news else 0) + (6 if s.get("news_veto") else 0)
             opt_cands.append((rank, "PUT", s))
@@ -1076,10 +1150,10 @@ def _create_option_trades(
             u_tp1 = float(s.get("bear_tp1") or round(price * 0.88, 2))
 
         room_usd = max(0.0, eff_tact_cap - tact_exposure)
-        max_opt_usd = min(equity * max(MAX_POSITION_FRAC, 0.28), OPTION_MAX_USD, st["cash"], room_usd)
+        max_opt_usd = min(equity * max(MAX_POSITION_FRAC, 0.30), OPTION_MAX_USD, st["cash"], room_usd)
         if max_opt_usd < 45.0:
             continue
-        c = option_selector(sym, side, price, u_tp1, max_cost_usd=max_opt_usd, min_cost_usd=35.0)
+        c = option_selector(sym, side, price, u_tp1, max_cost_usd=max_opt_usd, min_cost_usd=45.0)
         if not c:
             continue
 
@@ -1158,14 +1232,17 @@ def _create_option_trades(
         _log(st, f"OPSİYON {side} {c['short_label']} {n_contracts}x @ ${entry_px:.2f} ({total_cost:.0f}$)")
 
 
-def _create_plans(st, setups, fx, now, events, regime_scale=1.0, max_stk_cap=None, max_active_exposure_frac=None):
+def _create_plans(st, setups, fx, now, events, regime_scale=1.0, max_stk_cap=None, max_active_exposure_frac=None, selective_bear_mode=False):
     equity = _equity(st, fx)
     r_scale = max(0.5, min(1.0, float(regime_scale or 1.0)))
     eff_max_open = max(2, int(round(MAX_OPEN * r_scale)))
     eff_stock_cap = max_stk_cap if max_stk_cap is not None else min(eff_max_open, MAX_STOCK_SLOTS)
     tact_only = max_active_exposure_frac is not None
     eff_exposure_cap = equity * max_active_exposure_frac if tact_only else equity * MAX_EXPOSURE_FRAC * r_scale
-    eff_min_score = MIN_SCORE if tact_only else (MIN_SCORE + (4 if r_scale < 0.90 else 0))
+    if selective_bear_mode:
+        eff_min_score = 84
+    else:
+        eff_min_score = MIN_SCORE if tact_only else (MIN_SCORE + (4 if r_scale < 0.90 else 0))
 
     # Portföy Drawdown Kalkanı: tepe sermayeden >= %8 düşüşte pozisyon boyutu %30 küçülür
     peak_eq = max([float(st.get("initial") or INITIAL_CAPITAL)] + [float(v) for _, v in st.get("equity_curve", [])])
@@ -1238,9 +1315,11 @@ def _create_plans(st, setups, fx, now, events, regime_scale=1.0, max_stk_cap=Non
             continue
         if s.get("ema20") and s.get("ema50") and float(s["ema20"]) < float(s["ema50"]):
             continue
-        if s.get("clv") is not None and float(s["clv"]) < 0.60:
+        if s.get("clv") is not None and float(s["clv"]) < (0.65 if selective_bear_mode else 0.60):
             continue
         has_al_or_pead = (str(s.get("news_verdict") or "").upper() == "AL" or s.get("news_catalyst") == "BULL" or bool(s.get("pead_breakout")))
+        if selective_bear_mode and (not has_al_or_pead) and float(s.get("rs_vs_ndx") or 0) < 2.5:
+            continue
         if r_scale < 0.90 and not s.get("rs_leader") and not has_al_or_pead:
             continue
 
@@ -1263,14 +1342,17 @@ def _create_plans(st, setups, fx, now, events, regime_scale=1.0, max_stk_cap=Non
         if not (0 < stop < e2 < e1 < price < eb):
             continue
         stop_frac = (price - stop) / price
-        if not (0.04 <= stop_frac <= MAX_STOP_FRAC):
+        max_sf = 0.085 if selective_bear_mode else MAX_STOP_FRAC
+        if not (0.04 <= stop_frac <= max_sf):
             continue
         tp1 = float(s.get("tp1") or 0)
         if tp1 < price * 1.09 or ((tp1 - price) / max(price - stop, 1e-9)) < 1.25:
             continue
 
         avail_cash = max(0.0, st["cash"] - rocket_reserve)
-        if tact_only and float(max_active_exposure_frac or 0) <= 0.42:
+        if selective_bear_mode:
+            pos_cap = equity * 0.20 * dd_mult
+        elif tact_only and float(max_active_exposure_frac or 0) <= 0.42:
             pos_cap = min(equity * 0.20, 205.0) * dd_mult
         elif tact_only:
             pos_cap = equity * 0.24 * dd_mult
@@ -1644,7 +1726,7 @@ def watch_positions(live_prices, notify=None, now=None, extended_hours=False, op
         fx = _get_fx(st)
         snap = {p["id"]: (p["stop"], p.get("peak_price", 0.0), p.get("opt_trail_stop", 0.0)) for p in st["positions"]}
         n_closed = len(st["closed"])
-        _manage_positions(st, prices, fx, now, events, allow_new_entries=False, option_quotes=option_quotes)
+        _manage_positions(st, prices, fx, now, events, allow_new_entries=False, option_quotes=option_quotes, extended_hours=extended_hours)
         _process_plans(st, prices, fx, now, events)
         significant = bool(events) or len(st["closed"]) != n_closed
         if not significant:
@@ -1680,6 +1762,7 @@ def process_scan(
     allow_put_entries=False, option_quotes=None, option_selector=None,
     max_active_exposure_frac=None, max_opt_slots=None, max_stk_slots=None,
     allow_rocket_entries=None, allow_premarket_scalp=False, premarket_candidates=None,
+    allow_selective_longs=False, allow_news_puts=False,
 ):
     """Her tarama sonrası çağrılır: borsa açıksa hisse+opsiyon pozisyonlarını yönetir ve yeni giriş açar."""
     global _active_slip
@@ -1718,14 +1801,17 @@ def process_scan(
             pre_eq = _equity(st, fx)
             pre_base = st.get("day_start_equity") or st["initial"]
             pre_ret = (pre_eq / pre_base - 1.0) if pre_base > 0 else 0.0
-            can_open_now = bool(allow_new_entries and pre_ret > -DAILY_MAX_LOSS_FRAC and now >= float(st.get("pause_until", 0) or 0))
-            _manage_positions(st, prices, fx, now, events, allow_new_entries=can_open_now, option_quotes=option_quotes)
+            can_open_now = bool((allow_new_entries or allow_selective_longs) and (not extended_hours) and pre_ret > -DAILY_MAX_LOSS_FRAC and now >= float(st.get("pause_until", 0) or 0))
+            _manage_positions(st, prices, fx, now, events, allow_new_entries=can_open_now, option_quotes=option_quotes, extended_hours=extended_hours)
             _process_plans(st, prices, fx, now, events)
 
-            # Günlük maksimum zarar devre kesici (-%5)
+            # Günlük maksimum zarar devre kesici (-%10)
             cur_eq = _equity(st, fx)
             day_base = st.get("day_start_equity") or st["initial"]
             day_ret = (cur_eq / day_base - 1.0) if day_base > 0 else 0.0
+            eff_rkt = bool(allow_new_entries if allow_rocket_entries is None else allow_rocket_entries)
+            eff_sel = bool(allow_selective_longs and not allow_new_entries)
+            eff_puts = bool((allow_put_entries or allow_news_puts) and ALLOW_PUT_OPTIONS)
             if day_ret <= -DAILY_MAX_LOSS_FRAC:
                 if st.get("circuit_breaker_date") != date_str:
                     st["circuit_breaker_date"] = date_str
@@ -1737,37 +1823,49 @@ def process_scan(
                     _log(st, f"DEVRE KESİCİ AKTİF ({day_ret*100:.2f}%)")
             elif now >= float(st.get("pause_until", 0) or 0) and (
                 allow_new_entries
-                or bool(allow_rocket_entries if allow_rocket_entries is not None else allow_new_entries)
-                or (allow_put_entries and ALLOW_PUT_OPTIONS)
+                or eff_sel
+                or eff_rkt
+                or eff_puts
                 or (allow_premarket_scalp and PREMARKET_SCALP_ENABLED)
             ):
-                eff_rkt = bool(allow_new_entries if allow_rocket_entries is None else allow_rocket_entries)
                 if allow_premarket_scalp and PREMARKET_SCALP_ENABLED and premarket_candidates:
                     _create_premarket_scalp_slot(st, premarket_candidates, fx, now, events)
                     _process_plans(st, prices, fx, now, events)
-                # 1) Önce IV-filtreli CALL (veya kötü piyasada ultra-ayrışan tek süper CALL + izinli ise PUT)
-                if option_selector and (allow_new_entries or eff_rkt or (allow_put_entries and ALLOW_PUT_OPTIONS)):
-                    _create_option_trades(
-                        st, setups, fx, now, events, option_selector,
-                        allow_calls=allow_new_entries, allow_puts=(allow_put_entries and ALLOW_PUT_OPTIONS),
-                        regime_scale=regime_scale, max_opt_cap=max_opt_slots,
-                        max_active_exposure_frac=max_active_exposure_frac,
-                        allow_decoupled_calls=(not allow_new_entries and eff_rkt),
-                    )
-                # 2) Ardından ana trend teyitli (EMA20>=EMA50) NASDAQ Hisse planları + kalan aktif boşlukta Erken Roket
-                if allow_new_entries:
-                    _create_plans(
-                        st, setups, fx, now, events, regime_scale=regime_scale,
-                        max_stk_cap=max_stk_slots, max_active_exposure_frac=max_active_exposure_frac,
-                    )
-                if ROCKET_SLOT_ENABLED and (allow_new_entries or eff_rkt):
-                    _create_rocket_slot(
-                        st, setups, fx, now, events,
-                        regime_scale=(regime_scale if allow_new_entries else min(float(regime_scale or 1.0), 0.75)),
-                        max_active_exposure_frac=max_active_exposure_frac,
-                    )
-                if allow_new_entries or eff_rkt:
-                    _process_plans(st, prices, fx, now, events)
+                if not extended_hours:
+                    if allow_new_entries or eff_sel:
+                        _rotate_stagnant_if_needed(st, setups, prices, fx, now, events, max_stk_cap=max_stk_slots)
+                    # 1) Önce IV-filtreli CALL (veya kötü piyasada ayrışan süper CALL + izinli ise PUT)
+                    if option_selector and (allow_new_entries or eff_sel or eff_rkt or eff_puts):
+                        _create_option_trades(
+                            st, setups, fx, now, events, option_selector,
+                            allow_calls=allow_new_entries,
+                            allow_puts=(allow_put_entries and ALLOW_PUT_OPTIONS),
+                            allow_news_puts=(allow_news_puts and ALLOW_PUT_OPTIONS),
+                            regime_scale=regime_scale, max_opt_cap=max_opt_slots,
+                            max_active_exposure_frac=max_active_exposure_frac,
+                            allow_decoupled_calls=(not allow_new_entries and (eff_sel or eff_rkt)),
+                        )
+                    # 2) Ardından ana trend teyitli NASDAQ Hisse planları (boğa veya seçici ayı) + kalan aktif boşlukta Erken Roket
+                    if allow_new_entries:
+                        _create_plans(
+                            st, setups, fx, now, events, regime_scale=regime_scale,
+                            max_stk_cap=max_stk_slots, max_active_exposure_frac=max_active_exposure_frac,
+                            selective_bear_mode=False,
+                        )
+                    elif eff_sel:
+                        _create_plans(
+                            st, setups, fx, now, events, regime_scale=regime_scale,
+                            max_stk_cap=max_stk_slots, max_active_exposure_frac=max_active_exposure_frac,
+                            selective_bear_mode=True,
+                        )
+                    if ROCKET_SLOT_ENABLED and (allow_new_entries or eff_rkt):
+                        _create_rocket_slot(
+                            st, setups, fx, now, events,
+                            regime_scale=(regime_scale if allow_new_entries else min(float(regime_scale or 1.0), 0.75)),
+                            max_active_exposure_frac=max_active_exposure_frac,
+                        )
+                    if allow_new_entries or eff_sel or eff_rkt:
+                        _process_plans(st, prices, fx, now, events)
 
         equity = _equity(st, fx)
         st["equity_curve"].append([int(now), round(equity, 2)])

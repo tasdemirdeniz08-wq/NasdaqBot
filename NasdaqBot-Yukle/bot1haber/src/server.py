@@ -7,6 +7,7 @@ from flask import Flask, jsonify, render_template, Response
 from flask_cors import CORS
 import json
 import os
+import re
 import time
 from datetime import datetime
 import threading
@@ -1614,10 +1615,22 @@ def evaluate_entry_shield(regime, market_status, radar=None, macro=None, now_dt=
     macro_block = bool((macro or {}).get("high_vol_alert"))
     if macro_block:
         reasons.append("Makro Volatilite Penceresi (FOMC/CPI/NFP)")
+    vix_val = float(reg.get("vix") or 18.0)
+    breadth_ok = True
+    if (adv + dec) >= 500:
+        breadth_ok = (adv / float(adv + dec)) >= 0.35
+    allow_selective_longs = bool(
+        session_ok
+        and (not macro_block)
+        and vix_val < 30.0
+        and ndx_chg > -1.0
+        and breadth_ok
+    )
     return {
         "allowed": len(reasons) == 0,
         "reasons": reasons,
         "selective_mode": selective_mode,
+        "allow_selective_longs": allow_selective_longs,
         "allow_rocket": bool(session_ok and (not macro_block)),
     }
 
@@ -1845,7 +1858,10 @@ def compute_premarket_metrics_from_df(df, prev_close=None, now_ny=None):
         prev_df = work[work.index.date < target_date]
         p_close = float(prev_close or 0)
         if p_close <= 0 and not prev_df.empty:
-            p_close = float(prev_df[c_col].astype(float).iloc[-1])
+            p_mins = prev_df.index.hour * 60 + prev_df.index.minute
+            prev_rth = prev_df[(p_mins >= 570) & (p_mins < 960)]
+            src_prev = prev_rth if not prev_rth.empty else prev_df
+            p_close = float(src_prev[c_col].astype(float).iloc[-1])
         if p_close <= 0:
             return None
 
@@ -1905,6 +1921,7 @@ def fetch_live_premarket_candidates(max_candidates=6):
                 chart_ai = None
 
         raw_syms = []
+        api_meta = {}
         try:
             headers = {
                 "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36",
@@ -1924,6 +1941,15 @@ def fetch_live_premarket_candidates(max_candidates=6):
                         s_sym = str(row.get("symbol") or "").strip().upper()
                         if s_sym:
                             raw_syms.append(s_sym)
+                            api_vol = int(_parse_num(row.get("volume")))
+                            api_price = _parse_num(row.get("lastSalePrice"))
+                            api_pct = _parse_num(row.get("percentageChange"))
+                            prev_m = api_meta.get(s_sym, {})
+                            api_meta[s_sym] = {
+                                "api_vol": max(api_vol, prev_m.get("api_vol", 0)),
+                                "api_price": api_price if api_price > 0 else prev_m.get("api_price", 0.0),
+                                "api_pct": api_pct if api_pct != 0 else prev_m.get("api_pct", 0.0),
+                            }
         except Exception as e:
             print(f"Pre-Market API uyarısı: {e}")
 
@@ -1952,31 +1978,48 @@ def fetch_live_premarket_candidates(max_candidates=6):
             clean_syms, period="2d", interval="5m", prepost=True,
             group_by="ticker", progress=False, auto_adjust=False, threads=False,
         )
-        if raw is None or raw.empty:
-            return []
 
         now_ny = datetime.now(ZoneInfo("America/New_York"))
         runners = []
         for sym in clean_syms:
             try:
-                if hasattr(raw.columns, "levels") and sym in raw.columns.get_level_values(0):
-                    sub = raw[sym]
-                elif len(clean_syms) == 1:
-                    sub = raw
-                else:
-                    continue
-                m = compute_premarket_metrics_from_df(sub, now_ny=now_ny)
+                sub = None
+                if raw is not None and not raw.empty:
+                    if hasattr(raw.columns, "levels") and sym in raw.columns.get_level_values(0):
+                        sub = raw[sym]
+                    elif len(clean_syms) == 1:
+                        sub = raw
+                m = compute_premarket_metrics_from_df(sub, now_ny=now_ny) if sub is not None else None
+                am = api_meta.get(sym, {})
                 if not m:
+                    api_p = float(am.get("api_price") or 0)
+                    api_pct = float(am.get("api_pct") or 0)
+                    api_v = int(am.get("api_vol") or 0)
+                    if api_p >= 3.0 and (10.0 <= api_pct <= 55.0) and api_v >= 150_000:
+                        m = {
+                            "price": _fmt_price(api_p),
+                            "prev_close": _fmt_price(api_p / (1.0 + api_pct / 100.0)),
+                            "pm_change_pct": round(api_pct, 2),
+                            "pm_vol": api_v,
+                            "pm_dollar_vol": round(api_v * api_p, 2),
+                            "pm_vwap": round(api_p, 4),
+                            "pm_clv": 0.70,
+                            "pm_high": _fmt_price(api_p),
+                            "pm_low": _fmt_price(api_p),
+                        }
+                    else:
+                        continue
+                px = float(m["price"])
+                chg = float(m["pm_change_pct"])
+                eff_vol = max(int(m["pm_vol"] or 0), int(am.get("api_vol") or 0))
+                eff_dvol = round(eff_vol * px, 2)
+                m["pm_vol"] = eff_vol
+                m["pm_dollar_vol"] = eff_dvol
+                if not (3.0 <= px <= 300.0 and 10.0 <= chg <= 55.0):
                     continue
-                px = m["price"]
-                chg = m["pm_change_pct"]
-                pvol = m["pm_vol"]
-                pdvol = m["pm_dollar_vol"]
-                if not (3.0 <= px <= 300.0 and 15.0 <= chg <= 45.0):
+                if eff_vol < 100_000 or eff_dvol < 1_000_000:
                     continue
-                if pvol < 150_000 or pdvol < 1_500_000:
-                    continue
-                if px < m["pm_vwap"] * 0.995 or m["pm_clv"] < 0.65:
+                if px < m["pm_vwap"] * 0.99 or m["pm_clv"] < 0.58:
                     continue
                 runners.append((sym, m))
             except Exception:
@@ -2077,7 +2120,7 @@ def get_macro_calendar():
                         "previous": str(ev.get("previous", "") or "-"),
                     }
                     upcoming.append(item)
-                    if -60 <= diff_min <= 120:
+                    if -30 <= diff_min <= 45:
                         result["high_vol_alert"] = True
                         result["alert_text"] = f"⚠️ YÜKSEK MAKRO VOLATİLİTE: {item['title']} ({tr_s})"
                 except Exception:
@@ -2332,7 +2375,7 @@ def _reprice_setup_levels(s, new_price):
     b_stop, b_tp1 = _calc_bear_levels(p, atr)
     chg = round(((p - prev) / prev) * 100.0, 2) if prev > 0 else float(s.get("change", 0.0) or 0.0)
     ext_pct = round(((p / ema20) - 1.0) * 100.0, 2) if ema20 > 0 else float(s.get("ext_ema20_pct", 0.0) or 0.0)
-    overext = ext_pct > 12.0
+    overext = ext_pct > 18.0
     d_vol = float(s.get("dollar_vol") or 0.0)
     s.update({
         "price": _fmt_price(p),
@@ -2387,7 +2430,7 @@ def _compute_setup_from_df(df, meta):
     ema50 = float(close.ewm(span=50, adjust=False).mean().iloc[-1]) if len(close) >= 50 else ema20
     ema100 = float(close.ewm(span=100, adjust=False).mean().iloc[-1]) if len(close) >= 100 else ema50
     ext_ema20_pct = round(((price / ema20) - 1.0) * 100.0, 2) if ema20 > 0 else 0.0
-    overextended = ext_ema20_pct > 12.0
+    overextended = ext_ema20_pct > 18.0
 
     ema12_s = close.ewm(span=12, adjust=False).mean()
     ema26_s = close.ewm(span=26, adjust=False).mean()
@@ -2835,10 +2878,15 @@ def _fetch_stock_news(symbol, max_age_hours=72, max_items=6):
     now_utc = datetime.now(timezone.utc)
     items = []
     seen = set()
+    sym_up = str(symbol or "").strip().upper()
+    _non_tk = {"FDA", "SEC", "DOJ", "FTC", "CEO", "CFO", "COO", "CTO", "IPO", "ETF", "USD", "EUR", "GDP", "CPI", "PPI", "FOMC", "FED", "AI", "US", "UK", "EU", "Q1", "Q2", "Q3", "Q4", "INC", "LLC", "PLC", "LTD", "CORP", "USA", "NYSE", "AMEX", "OTC"}
 
     def _add_item(title, pub_raw, source):
         t = str(title or "").strip()
         if not t:
+            return
+        parens = [tk for tk in re.findall(r"\(([A-Z]{2,5})\)", t) if tk not in _non_tk]
+        if parens and sym_up and (sym_up not in parens) and not re.search(rf"(?<![A-Za-z]){re.escape(sym_up)}(?![A-Za-z])", t):
             return
         key = t[:55].lower()
         if key in seen:
@@ -2869,7 +2917,7 @@ def _fetch_stock_news(symbol, max_age_hours=72, max_items=6):
 
     fresh_cnt = sum(1 for it in items if it["fresh"])
     if fresh_cnt < 2:
-        q = quote(f"{symbol} stock when:3d")
+        q = quote(f'("{symbol}" OR "NASDAQ:{symbol}") stock when:3d')
         rss_url = f"https://news.google.com/rss/search?q={q}&hl=en-US&gl=US&ceid=US:en"
         headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
         try:
@@ -2989,10 +3037,10 @@ def _format_option_short(underlying, expiry, strike, side):
 
 def pick_option_contract_from_chain(
     symbol, side, chain_df, expiry, dte, underlying_price, target_price,
-    max_cost_usd=280.0, min_cost_usd=35.0, max_iv_pct=85.0
+    max_cost_usd=300.0, min_cost_usd=45.0, max_iv_pct=125.0
 ):
     """
-    Opsiyon zincirinden ($35-$280 kontrat bütçesi, IV <=%85, dar spread <=%14, likit hacim/OI,
+    Opsiyon zincirinden ($45-$300 kontrat bütçesi, IV <=%125, akıllı spread, likit hacim/OI,
     yüksek gamma ATM/yakın-OTM uyumlu) en kaliteli CALL veya PUT kontratını seçer.
     """
     import math
@@ -3026,7 +3074,8 @@ def pick_option_contract_from_chain(
         if entry_px <= 0:
             continue
         spread_pct = ((ask - bid) / ask) if (bid > 0 and ask > 0) else 0.08
-        if bid > 0 and ask > 0 and spread_pct > 0.14:
+        max_spread = 0.22 if (ask <= 1.25 and (ask - bid) <= 0.22) else 0.18
+        if bid > 0 and ask > 0 and spread_pct > max_spread:
             continue
         mid = ((bid + ask) / 2.0) if (bid > 0 and ask > 0) else entry_px
         cost_usd = entry_px * 100.0
@@ -3034,7 +3083,7 @@ def pick_option_contract_from_chain(
             continue
         vol = int(_opt_num(row.get("volume"), 0.0))
         oi = int(_opt_num(row.get("openInterest"), 0.0))
-        if vol < 40 and oi < 150:
+        if vol < 20 and oi < 100:
             continue
         iv_raw = _opt_num(row.get("impliedVolatility"), 0.0)
         iv_pct = round(iv_raw * 100.0 if iv_raw <= 5.0 else iv_raw, 1)
@@ -3043,7 +3092,8 @@ def pick_option_contract_from_chain(
 
         strike_dist = abs(strike - ideal_k) / u_px
         liq_score = math.log1p(vol + oi * 0.5)
-        rank_score = liq_score - (strike_dist * 35.0) - (spread_pct * 20.0)
+        iv_pen = max(0.0, iv_pct - 65.0) * 0.03
+        rank_score = liq_score - (strike_dist * 32.0) - (spread_pct * 22.0) - iv_pen
         cands.append((
             rank_score,
             {
@@ -3073,8 +3123,8 @@ def pick_option_contract_from_chain(
     return cands[0][1]
 
 
-def select_best_option_contract(symbol, side, underlying_price, target_price, max_cost_usd=280.0, min_cost_usd=35.0, max_iv_pct=85.0):
-    """Yahoo Finance opsiyon zincirinden 7-21 gün yüksek gamma (yedek 22-45 gün, IV <= %85) en likit CALL/PUT kontratını seçer."""
+def select_best_option_contract(symbol, side, underlying_price, target_price, max_cost_usd=300.0, min_cost_usd=45.0, max_iv_pct=125.0):
+    """Yahoo Finance opsiyon zincirinden 7-21 gün yüksek gamma (yedek 22-45 gün, IV <= %125) en likit CALL/PUT kontratını seçer."""
     try:
         import yfinance as yf
         tk = yf.Ticker(symbol)
@@ -3092,7 +3142,7 @@ def select_best_option_contract(symbol, side, underlying_price, target_price, ma
                     fallback.append((dte, e))
             except Exception:
                 continue
-        candidates_exp = primary[:2] + fallback[:2]
+        candidates_exp = primary[:3] + fallback[:2]
         for dte, exp in candidates_exp:
             try:
                 chain = tk.option_chain(exp)
@@ -3301,6 +3351,8 @@ def _enrich_with_options_and_news(setups, top_n=22, priority_symbols=None):
         key=lambda x: (-float(x.get("dollar_vol") or 0), -float(x.get("vol_ratio") or 0)),
     )[:5]
     bull_list = [s for s in setups if s.get("tradeable", True)]
+    ndx_set = set(NASDAQ100_TICKERS)
+    ndx_bull = [s for s in bull_list if s["symbol"] in ndx_set][:6]
 
     if allow_puts:
         bear_pool = [
@@ -3310,11 +3362,20 @@ def _enrich_with_options_and_news(setups, top_n=22, priority_symbols=None):
             and float(s.get("change") or 0) >= -28.0
         ]
         bear_pool.sort(key=lambda x: -int(x.get("bear_score", 0)))
-        pool = prio_list + rocket_list + bull_list[:16] + bear_pool[:8] + setups
-        cap = max(top_n, 26) + len(prio_list)
+        ndx_bear = sorted(
+            [
+                s for s in setups
+                if s["symbol"] in ndx_set
+                and float(s.get("price") or 0) >= 5.0
+                and float(s.get("change") or 0) <= -1.0
+            ],
+            key=lambda x: -int(x.get("bear_score", 0)),
+        )[:5]
+        pool = prio_list + rocket_list + ndx_bull + bull_list[:12] + ndx_bear + bear_pool[:6] + setups
+        cap = max(top_n, 34) + len(prio_list)
     else:
-        pool = prio_list + rocket_list + bull_list[:20] + setups
-        cap = max(top_n, 22) + len(prio_list)
+        pool = prio_list + rocket_list + ndx_bull + bull_list[:16] + setups
+        cap = max(top_n, 28) + len(prio_list)
 
     seen_enr = set()
     to_enrich = []

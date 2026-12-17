@@ -10,29 +10,43 @@ import tempfile
 import requests
 
 
-DEFAULT_GROQ_MODEL = "qwen/qwen3.8-27b"
-DEFAULT_GROQ_FAST_MODEL = "qwen/qwen3.8-27b"
-GROQ_FALLBACK_MODELS = ("qwen/qwen3.8-27b", "openai/gpt-oss-20b", "openai/gpt-oss-120b")
+DEFAULT_GROQ_MODEL = "llama-3.3-70b-versatile"
+DEFAULT_GROQ_FAST_MODEL = "llama-3.1-8b-instant"
+GROQ_FALLBACK_MODELS = ("llama-3.3-70b-versatile", "llama-3.1-8b-instant", "openai/gpt-oss-20b", "qwen/qwen3-32b", "qwen/qwen3.8-27b")
+GROQ_FAST_FALLBACK_MODELS = ("llama-3.1-8b-instant", "llama-3.3-70b-versatile", "openai/gpt-oss-20b", "qwen/qwen3-32b")
+_GROQ_AUTH_FAILED = False
+
+
+def _strip_think_tags(text):
+    """Reasoning modellerinden gelen kapalı veya kesilmiş <think> bloklarını temizler."""
+    if not text:
+        return ""
+    cleaned = re.sub(r"<think>.*?</think>", "", text, flags=re.IGNORECASE | re.DOTALL)
+    cleaned = re.sub(r"<think>.*$", "", cleaned, flags=re.IGNORECASE | re.DOTALL)
+    return cleaned.strip()
 
 
 def _groq_chat(prompt, fast=False, max_tokens=260, temperature=0.1, timeout=14, label="AI"):
     """Groq OpenAI-uyumlu API'ye istek atar; model emekli/404 olursa otomatik aktif yedek modellere geçer."""
+    global _GROQ_AUTH_FAILED
     api_key = os.getenv("GROQ_API_KEY", "").strip()
-    if not api_key or not prompt:
+    if _GROQ_AUTH_FAILED or not api_key or not prompt:
         return None
 
     env_m = os.getenv("GROQ_FAST_MODEL" if fast else "GROQ_MODEL", "").strip()
+    base_list = GROQ_FAST_FALLBACK_MODELS if fast else GROQ_FALLBACK_MODELS
     models = []
-    for m in ([env_m] if env_m else []) + list(GROQ_FALLBACK_MODELS):
+    for m in ([env_m] if env_m else []) + list(base_list):
         if m and m not in models:
             models.append(m)
 
     for m in models:
+        eff_max_tokens = max(max_tokens, 600) if ("gpt-oss" in m or "qwen3" in m) else max_tokens
         payload = {
             "model": m,
             "messages": [{"role": "user", "content": prompt}],
             "temperature": temperature,
-            "max_tokens": max(max_tokens, 450) if "gpt-oss" in m else max_tokens,
+            "max_tokens": eff_max_tokens,
         }
         if "gpt-oss" in m:
             payload["reasoning_effort"] = "low"
@@ -44,12 +58,15 @@ def _groq_chat(prompt, fast=False, max_tokens=260, temperature=0.1, timeout=14, 
                 timeout=timeout,
             )
             if r.status_code == 200:
-                content = (r.json()["choices"][0]["message"].get("content") or "").strip()
-                content = re.sub(r"<think>.*?</think>", "", content, flags=re.IGNORECASE | re.DOTALL).strip()
+                raw_msg = (r.json()["choices"][0]["message"].get("content") or "").strip()
+                content = _strip_think_tags(raw_msg)
                 if content:
                     return content
                 continue
             print(f"Groq HTTP {r.status_code} ({label}/{m}): {r.text[:140]}")
+            if r.status_code in (401, 403):
+                _GROQ_AUTH_FAILED = True
+                return None
             if r.status_code in (400, 404, 429):
                 continue
             break
@@ -127,17 +144,61 @@ _CLICKBAIT_NEWS = (
     "top 3", "top 5", "best stocks", "motley fool", "what to know", "here's why", "market recap",
     "beats the industry", "beats the market", "beats the s&p", "stocks to buy",
     "unusual volume movers", "top us stock gainers", "penny stock surges",
+    "dalal street", "mutual fund",
 )
 
 _POS_CATALYST_PHRASES = (
     "beats estimates", "beat estimates", "earnings beat", "raises guidance", "raised guidance", "hikes guidance",
-    "strong guidance", "fda approval", "fda approves", "fda clears", "breakthrough therapy",
+    "strong guidance", "guidance raised", "outlook raised", "outlook hiked",
+    "fda approval", "fda approves", "fda clears", "breakthrough therapy",
     "wins contract", "major contract", "awarded contract", "strategic partnership", "partnership with",
     "upgraded to buy", "upgrade to outperform", "price target raised", "raises price target",
+    "raises target", "boosts price target", "hikes price target",
+    "bullish", "coverage initiation", "initiates coverage", "initiated at", "outperform", "overweight", "buy rating",
+    "positive data", "positive results", "met primary", "primary endpoint", "phase 3", "phase 2",
+    "acquisition", "to acquire", "buyout", "merger", "licensing deal",
+    "shares jump", "shares surge", "shares soar", "shares rally",
+    "stock jumps", "stock surges", "stock soars", "soars to", "jumps following", "surges after",
+    "rallies on", "rallies after", "multi-million", "billion-dollar", "billion dollar",
     "share buyback", "buyback program", "record revenue", "record earnings",
     "surges on", "soars on", "jumps on", "beat", "upgrade", "approval", "contract", "partnership",
     "rekor", "onay", "anlaşma", "beklentiyi aştı",
 )
+
+_NON_TICKER_ACRONYMS = {
+    "FDA", "SEC", "DOJ", "FTC", "CEO", "CFO", "COO", "CTO", "IPO", "ETF",
+    "USD", "EUR", "GDP", "CPI", "PPI", "FOMC", "FED", "AI", "US", "UK", "EU",
+    "Q1", "Q2", "Q3", "Q4", "YOY", "QOQ", "EPS", "PE", "EV", "PT", "PR", "IR",
+    "INC", "LLC", "PLC", "LTD", "CORP", "USA", "NYSE", "AMEX", "OTC",
+}
+
+
+def _is_relevant_headline(symbol, title, source=""):
+    """Alakasız şirket veya kısa sembol kelime çakışmalarını (ör. EYE='eye', DSP='Dalal Street') eler."""
+    sym_up = str(symbol or "").strip().upper()
+    t = str(title or "").strip()
+    if not sym_up or not t:
+        return False
+    low = t.lower()
+    if "dalal street" in low:
+        return False
+
+    has_exact_upper = bool(re.search(rf"(?<![A-Za-z]){re.escape(sym_up)}(?![A-Za-z])", t))
+    has_dollar_sym = bool(re.search(rf"\${re.escape(sym_up)}(?![A-Za-z])", t))
+
+    raw_tickers = []
+    for m in re.finditer(r"\(([A-Z]{2,5})\)|(?:NASDAQ|NYSE|AMEX)\s*:\s*([A-Z]{2,5})", t):
+        tk = m.group(1) or m.group(2)
+        if tk and tk not in _NON_TICKER_ACRONYMS:
+            raw_tickers.append(tk)
+    if raw_tickers and (sym_up not in raw_tickers) and not (has_exact_upper or has_dollar_sym):
+        return False
+
+    src_low = str(source or "").strip().lower()
+    if src_low != "yahoo" and len(sym_up) <= 4:
+        if not (has_exact_upper or has_dollar_sym):
+            return False
+    return True
 
 _NEG_CATALYST_PHRASES = (
     "misses", "downgrade", "lawsuit", "probe", "cut", "plunge", "slump", "tumbles",
@@ -191,14 +252,21 @@ def evaluate_news_trade_decision(symbol, news_items, setup_context=None):
     Groq API varsa AI JSON kararı, yoksa deterministik katalizör puanlaması kullanır.
     """
     items = _normalize_news_items(news_items)
-    fresh_items = [it for it in items if it["fresh"]]
     if not items:
         return _format_news_verdict(
             "BEKLE", 0, "Son 72 saatte hisseye özel taze haber yok", 0, "YOK"
         )
 
+    rel_items = [it for it in items if _is_relevant_headline(symbol, it["title"], it.get("source", ""))]
+    if not rel_items:
+        return _format_news_verdict(
+            "BEKLE", 0, "Hisseyle doğrudan ilgili taze haber bulunamadı", 0, "FİLTRE"
+        )
+
+    fresh_items = [it for it in rel_items if it["fresh"]]
+
     # 1) Kural-temelli Kırmızı Bayrak (Hard Veto) — Groq'tan önce çalışır
-    for it in items:
+    for it in rel_items:
         age_h = it["age_hours"]
         if age_h is not None and age_h > 96:
             continue
@@ -211,9 +279,9 @@ def evaluate_news_trade_decision(symbol, news_items, setup_context=None):
 
     # 2) Groq AI Yapılandırılmış JSON Kararı
     api_key = os.getenv("GROQ_API_KEY", "").strip()
-    if api_key:
+    if api_key and not _GROQ_AUTH_FAILED:
         lines = []
-        for it in items[:5]:
+        for it in rel_items[:5]:
             if it["age_hours"] is not None:
                 age_tag = f"[{int(round(it['age_hours']))}s önce]"
             else:
@@ -271,7 +339,6 @@ def evaluate_news_trade_decision(symbol, news_items, setup_context=None):
             continue
         non_clickbait_fresh.append(it)
 
-    sym_low = str(symbol or "").strip().lower()
     pos_hits = 0
     neg_hits = 0
     pos_title = ""
@@ -279,9 +346,6 @@ def evaluate_news_trade_decision(symbol, news_items, setup_context=None):
     for it in non_clickbait_fresh:
         low = it["title"].lower()
         p_cnt = sum(1 for kw in _POS_CATALYST_PHRASES if kw in low)
-        # Rakip/alakasız şirket başlıklarında sembol geçmiyorsa tek kelimelik zayıf eşleşmeyi sayma
-        if p_cnt == 1 and sym_low and (sym_low not in low):
-            p_cnt = 0
         n_cnt = sum(1 for kw in _NEG_CATALYST_PHRASES if kw in low)
         if p_cnt > 0 and not pos_title:
             pos_title = it["title"]

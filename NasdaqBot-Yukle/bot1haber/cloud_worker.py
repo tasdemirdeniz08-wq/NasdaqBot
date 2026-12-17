@@ -954,12 +954,20 @@ def watch_loop(deadline, interval_sec=None):
             if not is_open:
                 print(f"Bekçi: borsa kapalı ({status}), döngü bitti.")
                 break
+            ext = ("PRE-MARKET" in status) or ("AFTER-HOURS" in status)
             st = _pt.load_state()
-            syms = sorted(
-                {p["underlying"] if p.get("is_option") else p["symbol"] for p in st.get("positions", []) if p.get("underlying") or not p.get("is_option")}
-                | {p["symbol"] for p in st.get("plans", [])}
-            )
-            opt_pos = [p for p in st.get("positions", []) if p.get("is_option")]
+            if ext:
+                syms = sorted(
+                    {p["symbol"] for p in st.get("positions", []) if not p.get("is_option") and p.get("symbol")}
+                    | {p["symbol"] for p in st.get("plans", []) if p.get("symbol")}
+                )
+                opt_pos = []
+            else:
+                syms = sorted(
+                    {p["underlying"] if p.get("is_option") else p["symbol"] for p in st.get("positions", []) if p.get("underlying") or not p.get("is_option")}
+                    | {p["symbol"] for p in st.get("plans", [])}
+                )
+                opt_pos = [p for p in st.get("positions", []) if p.get("is_option")]
             if not syms and not opt_pos:
                 print("Bekçi: izlenecek pozisyon yok, döngü bitti.")
                 break
@@ -968,7 +976,6 @@ def watch_loop(deadline, interval_sec=None):
             if not live and not opt_quotes:
                 print("Bekçi: canlı fiyat alınamadı, bir sonraki turu bekliyor.")
                 continue
-            ext = ("PRE-MARKET" in status) or ("AFTER-HOURS" in status)
             res = _pt.watch_positions(live, notify=send_telegram, extended_hours=ext, option_quotes=opt_quotes)
             if res and res.get("saved"):
                 _sync_dashboard_paper(_pt)
@@ -1060,7 +1067,7 @@ def main():
                 )
                 opt_pos = [p for p in _st0.get("positions", []) if p.get("is_option")]
                 live_px = server.get_live_prices(held) if (held and market_open) else {}
-                opt_quotes = server.get_live_option_prices(opt_pos) if (opt_pos and market_open) else {}
+                opt_quotes = server.get_live_option_prices(opt_pos) if (opt_pos and market_open and not ext_hrs) else {}
                 present = {s_["symbol"] for s_ in setups}
                 for s_ in setups:
                     if s_["symbol"] in live_px:
@@ -1072,15 +1079,30 @@ def main():
             except Exception as e:
                 print(f"Canlı fiyat yenileme hatası: {e}")
 
+            enr_setups = [s_ for s_ in setups if s_.get("enriched")]
+            ai_cnt = sum(1 for s_ in enr_setups if "(AI)" in str(s_.get("news_bias") or ""))
+            cat_cnt = sum(1 for s_ in enr_setups if "(KATALİZÖR)" in str(s_.get("news_bias") or ""))
+            al_cnt = sum(1 for s_ in enr_setups if str(s_.get("news_verdict") or "").upper() == "AL")
+            veto_cnt = sum(1 for s_ in enr_setups if bool(s_.get("news_veto")) or str(s_.get("news_verdict") or "").upper() == "UZAK_DUR")
+            print(f"Haber Zenginleştirme ({len(enr_setups)} hisse): AI={ai_cnt}, Katalizör={cat_cnt} | AL={al_cnt}, VETO={veto_cnt}")
+
             is_hybrid = (_pt.PAPER_STRATEGY == "hybrid")
-            allow_puts = bool(server.is_entry_window_open() and (not macro.get("high_vol_alert")) and float(regime.get("ndx_chg", 0) or 0) < 1.2)
+            rth_entry_ok = bool(server.is_entry_window_open() and (not macro.get("high_vol_alert")))
+            allow_puts = bool(rth_entry_ok and float(regime.get("ndx_chg", 0) or 0) <= 0.8)
+            allow_news_puts = bool(rth_entry_ok)
+            allow_sel_longs = bool(shield.get("allow_selective_longs"))
             pm_scalp_ok = bool(("PRE-MARKET" in market_status) and server.is_premarket_scalp_window() and (not macro.get("high_vol_alert")))
+            print(
+                f"Giriş Matrisi: Long={shield['allowed']} | SeçiciAyıLong={allow_sel_longs} | "
+                f"Roket={bool(shield.get('allow_rocket', shield['allowed']))} | "
+                f"PUT={allow_puts} | HaberPUT={allow_news_puts} | PM-Scalp={pm_scalp_ok}"
+            )
             pm_cands = []
             if pm_scalp_ok:
                 pm_cands = server.fetch_live_premarket_candidates(max_candidates=6)
                 print(f"Pre-Market Scalp taraması: {len(pm_cands)} aday")
             opt_selector = server.select_best_option_contract if _pt.PAPER_STRATEGY in ("hybrid", "stocks_options") else None
-            eff_scale = min(float(regime.get("scale", 1.0) or 1.0), 0.70) if shield.get("selective_mode") else float(regime.get("scale", 1.0) or 1.0)
+            eff_scale = min(float(regime.get("scale", 1.0) or 1.0), 0.70) if (shield.get("selective_mode") or allow_sel_longs) else float(regime.get("scale", 1.0) or 1.0)
             core_pos_count = sum(1 for p in _st0.get("positions", []) if p.get("is_core_etf"))
             if is_hybrid:
                 if core_pos_count == 0:
@@ -1098,8 +1120,10 @@ def main():
                 market_open=market_open,
                 regime_scale=eff_scale,
                 allow_new_entries=shield["allowed"],
+                allow_selective_longs=allow_sel_longs,
                 allow_rocket_entries=bool(shield.get("allow_rocket", shield["allowed"])),
                 allow_put_entries=(allow_puts and _pt.ALLOW_PUT_OPTIONS),
+                allow_news_puts=(allow_news_puts and _pt.ALLOW_PUT_OPTIONS),
                 allow_premarket_scalp=pm_scalp_ok,
                 premarket_candidates=pm_cands,
                 extended_hours=ext_hrs,
