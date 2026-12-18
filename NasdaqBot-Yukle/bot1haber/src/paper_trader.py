@@ -37,7 +37,9 @@ MAX_EXPOSURE_FRAC = float(os.getenv("PAPER_MAX_EXPOSURE", "1.00"))  # Rejim öl�
 COMMISSION_PER_ORDER = float(os.getenv("PAPER_COMMISSION_USD", "1.50"))  # Hisse alış/satış başına komisyon ($1.50)
 OPTION_COMMISSION_PER_CONTRACT = float(os.getenv("PAPER_OPTION_COMM_USD", "1.00"))  # Opsiyon kontrat başı komisyon ($1.00)
 OPTION_MAX_USD = float(os.getenv("PAPER_OPTION_MAX_USD", "300.0"))       # Tek opsiyon girişi üst sınırı (orta/büyük hisseleri de kapsar)
-OPTION_MAX_LOSS_FRAC = float(os.getenv("PAPER_OPTION_MAX_LOSS", "0.35")) # Opsiyon sert risk tabanı (-%35)
+OPTION_MAX_LOSS_FRAC = float(os.getenv("PAPER_OPTION_MAX_LOSS", "0.20")) # Opsiyon sert risk tabanı (-%20; dayanak stop %8-%10)
+OPT_OPEN_GRACE_NY_END = int(os.getenv("PAPER_OPT_OPEN_GRACE_MIN", "580")) # 09:40 ET (17:40 TR) öncesi bayat açılış kotasyonunda opsiyon çıkışı yapma
+OPT_MIN_HOLD_HARD_FLOOR_SEC = int(os.getenv("PAPER_OPT_MIN_HOLD_FLOOR_SEC", "600")) # Alıştan sonraki ilk 10 dk spread dalgalanmasında taban stopu beklet
 OPTION_TP_FRAC = float(os.getenv("PAPER_OPTION_TP", "0.80"))             # Opsiyon ilk kâr kilidi/kısmi al eşiği (+%80; sonrası tavansız izleyen stop!)
 OPTION_SLIP = float(os.getenv("PAPER_OPTION_SLIP", "0.015"))             # Canlı bid yoksa %1.5 opsiyon spread kesintisi
 OPTION_MIN_DTE_EXIT = int(os.getenv("PAPER_OPTION_MIN_DTE", "2"))        # Son 2 günde theta/pin riskine girmeden kapat (7-21 DTE Turbo uyumlu)
@@ -58,8 +60,8 @@ PREMARKET_SCALP_MIN_USD = float(os.getenv("PAPER_PM_SCALP_MIN_USD", "120.0"))
 PREMARKET_MIN_CHG_PCT = float(os.getenv("PAPER_PM_MIN_CHG", "10.0"))
 PREMARKET_MAX_CHG_PCT = float(os.getenv("PAPER_PM_MAX_CHG", "55.0"))
 PREMARKET_EXIT_NY_MIN = int(os.getenv("PAPER_PM_EXIT_NY_MIN", "565"))  # 09:25 ET = 17:25 TR
-# Hisse ve opsiyon dayanak stop mesafesi üst sınırı (-%8 .. -%10.5)
-MAX_STOP_FRAC = float(os.getenv("PAPER_MAX_STOP_FRAC", "0.105"))
+# Hisse ve opsiyon dayanak stop mesafesi üst sınırı (-%8 .. -%10)
+MAX_STOP_FRAC = float(os.getenv("PAPER_MAX_STOP_FRAC", "0.10"))
 TIER_SPLIT = (1.00,)             # Tek temiz anlık giriş (emir bölüp 3x komisyon ödememek için)
 PEAK_TRAIL_PCT = float(os.getenv("PAPER_PEAK_TRAIL", "0.050"))  # TP1 sonrası hissede zirveden %5.0 izleyen stop
 PLAN_TTL_CRYPTO = 1 * 86400
@@ -70,7 +72,7 @@ COOLDOWN_AFTER_CLOSE = 24 * 3600
 DAILY_MAX_LOSS_FRAC = float(os.getenv("PAPER_DAILY_MAX_LOSS", "0.10"))  # Günlük -%10 zarar devre kesici
 TRAIL_TRIGGER_PCT = float(os.getenv("PAPER_TRAIL_TRIGGER", "0.060"))    # +%6.0 kârda komisyon üstü kâr kilidi devreye girer
 TRAIL_LOCK_PCT = float(os.getenv("PAPER_TRAIL_LOCK", "0.028"))          # Stop en az +%2.8 net artıya kilitlenir
-ROTATE_MIN_HOLD_SEC = 18 * 3600  # 18 saattir yerinde sayan hisse sıcak rokete yer açabilir
+ROTATE_MIN_HOLD_SEC = 72 * 3600  # En az 3 gün (72s) yerinde sayan hisse sıcak fırsata yer açabilir
 MAX_CURVE_POINTS = 4000
 SUMMARY_HOUR_UTC = 18         # Günlük özet: 21:00 (TR saati)
 
@@ -305,20 +307,38 @@ def _close_position(st, pos, price, fx, reason, now, events, is_bid=False):
 
 # ---------------- ANA MANTIK ----------------
 def _manage_option_position(st, pos, prices, fx, now, events, option_quotes=None):
-    """Opsiyon pozisyonlarını dayanak hisse -%8/-%10 stopu, DTE koruma ve opsiyon izleyen kâr kilidiyle yönetir."""
+    """Opsiyon pozisyonlarını dayanak hisse -%8/-%10 stopu, açılış kotasyon koruması, DTE koruma ve opsiyon izleyen kâr kilidiyle yönetir."""
+    # 00) Açılışın ilk 10 dakikasında (09:30-09:40 ET / 17:30-17:40 TR) Yahoo opsiyon zinciri bayat bid (0.01) dönebilir; çıkışı beklet
+    try:
+        from zoneinfo import ZoneInfo
+        _ny_now = datetime.fromtimestamp(now, tz=ZoneInfo("America/New_York"))
+        _ny_mins = _ny_now.hour * 60 + _ny_now.minute
+        if 570 <= _ny_mins < OPT_OPEN_GRACE_NY_END:
+            return
+    except Exception:
+        pass
+
     u_sym = pos.get("underlying", "")
     u_s = prices.get(u_sym)
     u_px = u_s["price"] if u_s else st["last_prices"].get(u_sym)
     oq = (option_quotes or {}).get(pos["symbol"])
-    if oq:
+    avg_e_opt = float(pos.get("avg_entry") or 0)
+    has_bid = bool(oq and oq.get("bid", 0) > 0)
+    bid_v = float(oq.get("bid") or 0) if oq else 0.0
+    ask_v = float(oq.get("ask") or 0) if oq else 0.0
+    blown_spread = bool(has_bid and ask_v > 0 and ((ask_v - bid_v) / ask_v) > 0.35)
+    stale_zero_bid = bool(has_bid and bid_v <= 0.02 and avg_e_opt >= 0.30)
+    bad_quote = blown_spread or stale_zero_bid
+
+    if oq and not bad_quote:
         mark_px = oq["mid"] if oq.get("mid", 0) > 0 else oq.get("last", 0)
         if mark_px > 0:
             st["last_prices"][pos["symbol"]] = mark_px
     mark_px = st["last_prices"].get(pos["symbol"], pos["avg_entry"])
-    has_bid = bool(oq and oq.get("bid", 0) > 0)
-    exit_px = float(oq["bid"]) if has_bid else float(mark_px)
+    exit_px = float(bid_v) if (has_bid and not bad_quote) else float(mark_px)
     pos["peak_price"] = max(pos.get("peak_price", mark_px), mark_px)
     side = pos.get("side", "CALL")
+    hold_sec = max(0.0, float(now) - float(pos.get("opened") or now))
 
     try:
         if oq and oq.get("dte") is not None:
@@ -346,18 +366,21 @@ def _manage_option_position(st, pos, prices, fx, now, events, option_quotes=None
             _close_position(st, pos, exit_px, fx, f"🛑 DAYANAK STOP-LOSS ({side})", now, events, is_bid=has_bid)
             return
 
-    # 1b) Opsiyon sert risk tabanı (-%35: -%70 erimeden korur)
-    if pos.get("avg_entry", 0) > 0 and exit_px <= pos["avg_entry"] * (1.0 - OPTION_MAX_LOSS_FRAC):
+    # 1b) Opsiyon sert risk tabanı (ilk 10 dk spread toleransı + bozuk/bayat bid koruması)
+    if (
+        avg_e_opt > 0
+        and (not bad_quote)
+        and hold_sec >= OPT_MIN_HOLD_HARD_FLOOR_SEC
+        and exit_px <= avg_e_opt * (1.0 - OPTION_MAX_LOSS_FRAC)
+    ):
         _close_position(st, pos, exit_px, fx, f"🛡️ OPSİYON RİSK TABANI (-%{int(OPTION_MAX_LOSS_FRAC*100)})", now, events, is_bid=has_bid)
         return
 
     # 2) Vade koruma (son 2 günde theta/pin riski) + yatay theta çürümesi koruması
-    avg_e_opt = float(pos.get("avg_entry") or 0)
     if dte <= OPTION_MIN_DTE_EXIT:
         _close_position(st, pos, exit_px, fx, f"⌛ OPSİYON VADE KORUMASI ({dte}g)", now, events, is_bid=has_bid)
         return
-    hold_sec = max(0.0, float(now) - float(pos.get("opened") or now))
-    if avg_e_opt > 0 and hold_sec >= 5 * 86400 and dte <= 7 and exit_px <= avg_e_opt * 0.90:
+    if avg_e_opt > 0 and (not bad_quote) and hold_sec >= 5 * 86400 and dte <= 7 and exit_px <= avg_e_opt * 0.90:
         _close_position(st, pos, exit_px, fx, f"⌛ OPSİYON THETA KORUMASI ({dte}g)", now, events, is_bid=has_bid)
         return
 
@@ -391,9 +414,9 @@ def _manage_option_position(st, pos, prices, fx, now, events, option_quotes=None
             )
             _log(st, f"OPSİYON KİLİDİ (+55%) {pos['short']} trail -> {pos['opt_trail_stop']:.2f}")
 
-    # 3) Opsiyon dinamik izleyen kâr kilidi (+%45 -> +%80 -> +%150+ tavansız takip)
+    # 3) Opsiyon dinamik izleyen kâr kilidi (+%35 -> +%80 -> +%150+ tavansız takip; bozuk bid'de tetikleme)
     opt_trail = float(pos.get("opt_trail_stop") or 0)
-    if opt_trail > 0 and mark_px <= opt_trail:
+    if opt_trail > 0 and (not bad_quote) and mark_px <= opt_trail:
         _close_position(st, pos, exit_px, fx, "🎯 OPSİYON İZLEYEN KÂR AL", now, events, is_bid=has_bid)
         return
 
@@ -1151,9 +1174,9 @@ def _create_option_trades(
 
         room_usd = max(0.0, eff_tact_cap - tact_exposure)
         max_opt_usd = min(equity * max(MAX_POSITION_FRAC, 0.30), OPTION_MAX_USD, st["cash"], room_usd)
-        if max_opt_usd < 45.0:
+        if max_opt_usd < 65.0:
             continue
-        c = option_selector(sym, side, price, u_tp1, max_cost_usd=max_opt_usd, min_cost_usd=45.0)
+        c = option_selector(sym, side, price, u_tp1, max_cost_usd=max_opt_usd, min_cost_usd=65.0)
         if not c:
             continue
 
@@ -1801,20 +1824,22 @@ def process_scan(
             pre_eq = _equity(st, fx)
             pre_base = st.get("day_start_equity") or st["initial"]
             pre_ret = (pre_eq / pre_base - 1.0) if pre_base > 0 else 0.0
-            can_open_now = bool((allow_new_entries or allow_selective_longs) and (not extended_hours) and pre_ret > -DAILY_MAX_LOSS_FRAC and now >= float(st.get("pause_until", 0) or 0))
+            cb_active_today = (st.get("circuit_breaker_date") == date_str)
+            can_open_now = bool((allow_new_entries or allow_selective_longs) and (not extended_hours) and (not cb_active_today) and pre_ret > -DAILY_MAX_LOSS_FRAC and now >= float(st.get("pause_until", 0) or 0))
             _manage_positions(st, prices, fx, now, events, allow_new_entries=can_open_now, option_quotes=option_quotes, extended_hours=extended_hours)
             _process_plans(st, prices, fx, now, events)
 
-            # Günlük maksimum zarar devre kesici (-%10)
+            # Günlük maksimum zarar devre kesici (-%10): bir kez tetiklendi mi gün sonuna kadar KESİN kilitli kalır
             cur_eq = _equity(st, fx)
             day_base = st.get("day_start_equity") or st["initial"]
             day_ret = (cur_eq / day_base - 1.0) if day_base > 0 else 0.0
             eff_rkt = bool(allow_new_entries if allow_rocket_entries is None else allow_rocket_entries)
             eff_sel = bool(allow_selective_longs and not allow_new_entries)
             eff_puts = bool((allow_put_entries or allow_news_puts) and ALLOW_PUT_OPTIONS)
-            if day_ret <= -DAILY_MAX_LOSS_FRAC:
-                if st.get("circuit_breaker_date") != date_str:
+            if day_ret <= -DAILY_MAX_LOSS_FRAC or cb_active_today:
+                if not cb_active_today:
                     st["circuit_breaker_date"] = date_str
+                    cb_active_today = True
                     events.append(
                         f"🛡️ *GÜNLÜK ZARAR DEVRE KESİCİ AKTİF*\n"
                         f"Günlük değişim: `{day_ret*100:.2f}%` (Limit: `-{DAILY_MAX_LOSS_FRAC*100:.1f}%`)\n"

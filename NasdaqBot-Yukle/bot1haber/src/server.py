@@ -3037,10 +3037,10 @@ def _format_option_short(underlying, expiry, strike, side):
 
 def pick_option_contract_from_chain(
     symbol, side, chain_df, expiry, dte, underlying_price, target_price,
-    max_cost_usd=300.0, min_cost_usd=45.0, max_iv_pct=125.0
+    max_cost_usd=300.0, min_cost_usd=65.0, max_iv_pct=110.0
 ):
     """
-    Opsiyon zincirinden ($45-$300 kontrat bütçesi, IV <=%125, akıllı spread, likit hacim/OI,
+    Opsiyon zincirinden ($65-$300 kontrat bütçesi, IV <=%110, dar spread <=%12/%15, likit hacim/OI,
     yüksek gamma ATM/yakın-OTM uyumlu) en kaliteli CALL veya PUT kontratını seçer.
     """
     import math
@@ -3074,7 +3074,7 @@ def pick_option_contract_from_chain(
         if entry_px <= 0:
             continue
         spread_pct = ((ask - bid) / ask) if (bid > 0 and ask > 0) else 0.08
-        max_spread = 0.22 if (ask <= 1.25 and (ask - bid) <= 0.22) else 0.18
+        max_spread = 0.15 if (ask <= 1.25 and (ask - bid) <= 0.15) else 0.12
         if bid > 0 and ask > 0 and spread_pct > max_spread:
             continue
         mid = ((bid + ask) / 2.0) if (bid > 0 and ask > 0) else entry_px
@@ -3083,7 +3083,7 @@ def pick_option_contract_from_chain(
             continue
         vol = int(_opt_num(row.get("volume"), 0.0))
         oi = int(_opt_num(row.get("openInterest"), 0.0))
-        if vol < 20 and oi < 100:
+        if vol < 30 and oi < 150:
             continue
         iv_raw = _opt_num(row.get("impliedVolatility"), 0.0)
         iv_pct = round(iv_raw * 100.0 if iv_raw <= 5.0 else iv_raw, 1)
@@ -3123,8 +3123,8 @@ def pick_option_contract_from_chain(
     return cands[0][1]
 
 
-def select_best_option_contract(symbol, side, underlying_price, target_price, max_cost_usd=300.0, min_cost_usd=45.0, max_iv_pct=125.0):
-    """Yahoo Finance opsiyon zincirinden 7-21 gün yüksek gamma (yedek 22-45 gün, IV <= %125) en likit CALL/PUT kontratını seçer."""
+def select_best_option_contract(symbol, side, underlying_price, target_price, max_cost_usd=300.0, min_cost_usd=65.0, max_iv_pct=110.0):
+    """Yahoo Finance opsiyon zincirinden 7-21 gün yüksek gamma (yedek 22-45 gün, IV <= %110) en likit CALL/PUT kontratını seçer."""
     try:
         import yfinance as yf
         tk = yf.Ticker(symbol)
