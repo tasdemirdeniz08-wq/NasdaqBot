@@ -15,20 +15,21 @@ from datetime import datetime, timezone
 INITIAL_CAPITAL = float(os.getenv("PAPER_CAPITAL", "1000"))
 RESET_KEY = os.getenv("PAPER_RESET_KEY", "2026-12-08-1000-v5-pro")
 PAPER_STRATEGY = os.getenv("PAPER_STRATEGY", "hybrid").strip().lower()
-HYBRID_CORE_FRAC = float(os.getenv("HYBRID_CORE_FRAC", "0.65"))  # %65 10Y kanıtlı Core ETF, %35 aktif hisse/opsiyon
+HYBRID_CORE_FRAC = float(os.getenv("HYBRID_CORE_FRAC", "0.50"))  # %50 5Y kanıtlı Core ETF + %50 Trend Lider Hisseler (Sharpe 1.12)
 CORE_TOP_K = int(os.getenv("CORE_TOP_K", "2"))
 CORE_REBALANCE_DAYS = int(os.getenv("CORE_REBALANCE_DAYS", "30"))
 CORE_WEEKLY_CHECK_DAYS = int(os.getenv("CORE_WEEKLY_CHECK_DAYS", "7"))
-ALLOW_PUT_OPTIONS = os.getenv("PAPER_ALLOW_PUTS", "1") == "1"  # Turbo Çift Yönlü Mod: haber/kırılım teyitli PUT aktif
+ALLOW_OPTIONS = os.getenv("PAPER_ALLOW_OPTIONS", "0") == "1"  # Canlıda 6/7 zarar (-$573) nedeniyle varsayılan kapalı; açmak için PAPER_ALLOW_OPTIONS=1
+ALLOW_PUT_OPTIONS = os.getenv("PAPER_ALLOW_PUTS", "1") == "1"  # ALLOW_OPTIONS=1 olduğunda haber/kırılım teyitli PUT aktif
 NEWS_GATE_ENABLED = os.getenv("PAPER_NEWS_GATE", "1") == "1"
 NEWS_STRICT_OPTIONS = os.getenv("PAPER_NEWS_STRICT_OPTIONS", "1") == "1"
 NEWS_STRICT_STOCKS = os.getenv("PAPER_NEWS_STRICT_STOCKS", "1") == "1"
 OPTION_CALL_MAX_CHG_PCT = float(os.getenv("PAPER_CALL_MAX_CHG_PCT", "16.0"))
 POST_ENTRY_VETO_EXIT = os.getenv("PAPER_POST_ENTRY_VETO_EXIT", "1") == "1"
-MIN_SCORE = int(os.getenv("PAPER_MIN_SCORE", "80"))          # Sadece A/A+ kaliteli (80+) ve doğrulanmış sinyallere gir
+MIN_SCORE = int(os.getenv("PAPER_MIN_SCORE", "84"))          # Sadece A+ kaliteli (84+) ve doğrulanmış sinyallere gir
 MAX_OPEN = int(os.getenv("PAPER_MAX_POSITIONS", "6"))        # Tam nakit kullanımında max odaklı slot
-MAX_STOCK_SLOTS = int(os.getenv("PAPER_MAX_STOCK_SLOTS", "2"))
-MAX_OPTION_SLOTS = int(os.getenv("PAPER_MAX_OPTION_SLOTS", "3"))
+MAX_STOCK_SLOTS = int(os.getenv("PAPER_MAX_STOCK_SLOTS", "3"))
+MAX_OPTION_SLOTS = int(os.getenv("PAPER_MAX_OPTION_SLOTS", "1"))
 MAX_PER_CATEGORY = int(os.getenv("PAPER_MAX_PER_CATEGORY", "5"))
 MAX_PER_SECTOR = int(os.getenv("PAPER_MAX_PER_SECTOR", "2")) # Aynı sektörden en fazla 2 pozisyon
 RISK_PER_TRADE = float(os.getenv("PAPER_RISK_PER_TRADE", "0.025"))  # İşlem başına %2.5 özsermaye riski
@@ -36,10 +37,10 @@ MAX_POSITION_FRAC = float(os.getenv("PAPER_MAX_POS_FRAC", "0.26"))  # Tek pozisy
 MAX_EXPOSURE_FRAC = float(os.getenv("PAPER_MAX_EXPOSURE", "1.00"))  # Rejim ölçeğiyle dinamik toplam maruziyet
 COMMISSION_PER_ORDER = float(os.getenv("PAPER_COMMISSION_USD", "1.50"))  # Hisse alış/satış başına komisyon ($1.50)
 OPTION_COMMISSION_PER_CONTRACT = float(os.getenv("PAPER_OPTION_COMM_USD", "1.00"))  # Opsiyon kontrat başı komisyon ($1.00)
-OPTION_MAX_USD = float(os.getenv("PAPER_OPTION_MAX_USD", "300.0"))       # Tek opsiyon girişi üst sınırı (orta/büyük hisseleri de kapsar)
-OPTION_MAX_LOSS_FRAC = float(os.getenv("PAPER_OPTION_MAX_LOSS", "0.20")) # Opsiyon sert risk tabanı (-%20; dayanak stop %8-%10)
+OPTION_MAX_USD = float(os.getenv("PAPER_OPTION_MAX_USD", "180.0"))       # Tek opsiyon girişi üst sınırı (risk kontrollü)
+OPTION_MAX_LOSS_FRAC = float(os.getenv("PAPER_OPTION_MAX_LOSS", "0.45")) # Felaket tabanı (-%45); asıl stop dayanak hissede -%8..-%10
 OPT_OPEN_GRACE_NY_END = int(os.getenv("PAPER_OPT_OPEN_GRACE_MIN", "580")) # 09:40 ET (17:40 TR) öncesi bayat açılış kotasyonunda opsiyon çıkışı yapma
-OPT_MIN_HOLD_HARD_FLOOR_SEC = int(os.getenv("PAPER_OPT_MIN_HOLD_FLOOR_SEC", "600")) # Alıştan sonraki ilk 10 dk spread dalgalanmasında taban stopu beklet
+OPT_MIN_HOLD_HARD_FLOOR_SEC = int(os.getenv("PAPER_OPT_MIN_HOLD_FLOOR_SEC", "7200")) # İlk 2 saat spread gürültüsünde prim taban stopu tetikleme
 OPTION_TP_FRAC = float(os.getenv("PAPER_OPTION_TP", "0.80"))             # Opsiyon ilk kâr kilidi/kısmi al eşiği (+%80; sonrası tavansız izleyen stop!)
 OPTION_SLIP = float(os.getenv("PAPER_OPTION_SLIP", "0.015"))             # Canlı bid yoksa %1.5 opsiyon spread kesintisi
 OPTION_MIN_DTE_EXIT = int(os.getenv("PAPER_OPTION_MIN_DTE", "2"))        # Son 2 günde theta/pin riskine girmeden kapat (7-21 DTE Turbo uyumlu)
@@ -47,13 +48,13 @@ FEE = float(os.getenv("PAPER_FEE_RATE", "0.0005"))           # %0.05 borsa/SEC k
 SLIP = float(os.getenv("PAPER_SLIP_RATE", "0.0007"))         # %0.07 ana seans spread/kayma
 SLIP_EXTENDED = float(os.getenv("PAPER_SLIP_EXTENDED", "0.0030"))  # %0.30 Pre/After-Hours gerçekçi spread
 _active_slip = SLIP
-# Kontrollü Haberli Erken Roket Slotu (%35 aktif dilim içinde max 1 adet, max $130 bilet, -%8 stop ~-$10 risk, tavansız izleyen stop)
-ROCKET_SLOT_ENABLED = os.getenv("PAPER_ROCKET_SLOT", "1") == "1"
+# Kontrollü Haberli Erken Roket Slotu (varsayılan kapalı — $130 bilette $3 komisyon = %2.4 yük)
+ROCKET_SLOT_ENABLED = os.getenv("PAPER_ROCKET_SLOT", "0") == "1"
 ROCKET_MAX_SLOTS = int(os.getenv("PAPER_ROCKET_MAX_SLOTS", "1"))
 ROCKET_MAX_USD = float(os.getenv("PAPER_ROCKET_MAX_USD", "130.0"))
 ROCKET_MIN_USD = float(os.getenv("PAPER_ROCKET_MIN_USD", "95.0"))
-# Pre-Market Gap & Scalp Slotu (07:00-09:15 ET / 15:00-17:15 TR, +%10..+%55 koşucu, 17:25 TR otomatik cikis)
-PREMARKET_SCALP_ENABLED = os.getenv("PAPER_PM_SCALP", "1") == "1"
+# Pre-Market Gap & Scalp Slotu (varsayılan kapalı — geniş spread + sabit komisyon sürüklemesi)
+PREMARKET_SCALP_ENABLED = os.getenv("PAPER_PM_SCALP", "0") == "1"
 PREMARKET_SCALP_MAX_SLOTS = int(os.getenv("PAPER_PM_SCALP_SLOTS", "1"))
 PREMARKET_SCALP_MAX_USD = float(os.getenv("PAPER_PM_SCALP_MAX_USD", "180.0"))
 PREMARKET_SCALP_MIN_USD = float(os.getenv("PAPER_PM_SCALP_MIN_USD", "120.0"))
@@ -63,15 +64,16 @@ PREMARKET_EXIT_NY_MIN = int(os.getenv("PAPER_PM_EXIT_NY_MIN", "565"))  # 09:25 E
 # Hisse ve opsiyon dayanak stop mesafesi üst sınırı (-%8 .. -%10)
 MAX_STOP_FRAC = float(os.getenv("PAPER_MAX_STOP_FRAC", "0.10"))
 TIER_SPLIT = (1.00,)             # Tek temiz anlık giriş (emir bölüp 3x komisyon ödememek için)
-PEAK_TRAIL_PCT = float(os.getenv("PAPER_PEAK_TRAIL", "0.050"))  # TP1 sonrası hissede zirveden %5.0 izleyen stop
+PEAK_TRAIL_PCT = float(os.getenv("PAPER_PEAK_TRAIL", "0.075"))  # TP1 sonrası trend liderine %7.5 nefes paylı izleyen stop
 PLAN_TTL_CRYPTO = 1 * 86400
 PLAN_TTL_DEFAULT = 1 * 86400     # 24 saatte dolmayan bekleyen planlar iptal edilip nakit serbest kalır
-MAX_HOLD = int(os.getenv("PAPER_MAX_HOLD_DAYS", "8")) * 86400  # Yatay/zarardaki hisselere 8 gün sınır
+MAX_HOLD = int(os.getenv("PAPER_MAX_HOLD_DAYS", "25")) * 86400  # Trend liderlerine 25 gün nefes payı (erken kesme yok)
 ROCKET_MAX_HOLD = int(os.getenv("PAPER_ROCKET_MAX_HOLD_HOURS", "48")) * 3600  # 48s içinde +%5 yapamayan roketi kapat
 COOLDOWN_AFTER_CLOSE = 24 * 3600
 DAILY_MAX_LOSS_FRAC = float(os.getenv("PAPER_DAILY_MAX_LOSS", "0.10"))  # Günlük -%10 zarar devre kesici
-TRAIL_TRIGGER_PCT = float(os.getenv("PAPER_TRAIL_TRIGGER", "0.060"))    # +%6.0 kârda komisyon üstü kâr kilidi devreye girer
-TRAIL_LOCK_PCT = float(os.getenv("PAPER_TRAIL_LOCK", "0.028"))          # Stop en az +%2.8 net artıya kilitlenir
+TRAIL_TRIGGER_PCT = float(os.getenv("PAPER_TRAIL_TRIGGER", "0.080"))    # +%8.0 kârda komisyon üstü kâr kilidi devreye girer
+TRAIL_LOCK_PCT = float(os.getenv("PAPER_TRAIL_LOCK", "0.030"))          # Stop en az +%3.0 net artıya kilitlenir
+ROTATE_ENABLED = os.getenv("PAPER_ROTATE_ENABLED", "0") == "1"  # Canlıda 0/6 zarar yazdığı için varsayılan kapalı
 ROTATE_MIN_HOLD_SEC = 72 * 3600  # En az 3 gün (72s) yerinde sayan hisse sıcak fırsata yer açabilir
 MAX_CURVE_POINTS = 4000
 SUMMARY_HOUR_UTC = 18         # Günlük özet: 21:00 (TR saati)
@@ -715,10 +717,10 @@ def _process_plans(st, prices, fx, now, events):
 def _rotate_stagnant_if_needed(st, setups, prices, fx, now, events, max_stk_cap=None):
     """
     Akıllı Slot Değişimi (Smart Rotation):
-    Nakit < $200, hisse/toplam slot dolu veya 72+ saattir yerinde sayan (-%4.5..+%1.5) hisse varken
-    taze trend/haber onaylı güçlü aday çıkarsa, en hantal hisseyi kapatıp nakdi sıcak fırsata açar.
-    Core ETF, Opsiyon ve Pre-Market Scalp pozisyonlarına kesinlikle dokunmaz.
+    Varsayılan kapalı (ROTATE_ENABLED=False) — canlıda 0/6 zarar ve komisyon erimesi ürettiği için devre dışı.
     """
+    if not ROTATE_ENABLED:
+        return
     active_syms = {p["symbol"] for p in st["positions"]} | {p["symbol"] for p in st["plans"]}
     if not st["positions"]:
         return
@@ -1122,7 +1124,7 @@ def _create_option_trades(
             if s.get("clv") is not None and float(s["clv"]) < 0.60:
                 continue
             sc = int(s.get("score", 0))
-            if not (sc >= 82 or (sc >= 76 and (has_news or has_pead))):
+            if not (sc >= 88 and (has_news or has_pead)):
                 continue
             rank = sc + (12 if has_news else 0) + (10 if has_pead else 0) + max(0, int(s.get("news_strength") or 0)) + (8 if s.get("orb_breakout") else 0)
             opt_cands.append((rank, "CALL", s))
@@ -1173,10 +1175,10 @@ def _create_option_trades(
             u_tp1 = float(s.get("bear_tp1") or round(price * 0.88, 2))
 
         room_usd = max(0.0, eff_tact_cap - tact_exposure)
-        max_opt_usd = min(equity * max(MAX_POSITION_FRAC, 0.30), OPTION_MAX_USD, st["cash"], room_usd)
-        if max_opt_usd < 65.0:
+        max_opt_usd = min(equity * max(MAX_POSITION_FRAC, 0.22), OPTION_MAX_USD, st["cash"], room_usd)
+        if max_opt_usd < 80.0:
             continue
-        c = option_selector(sym, side, price, u_tp1, max_cost_usd=max_opt_usd, min_cost_usd=65.0)
+        c = option_selector(sym, side, price, u_tp1, max_cost_usd=max_opt_usd, min_cost_usd=80.0)
         if not c:
             continue
 
@@ -1312,10 +1314,10 @@ def _create_plans(st, setups, fx, now, events, regime_scale=1.0, max_stk_cap=Non
         key=lambda x: (
             -(1 if (str(x.get("news_verdict") or "").upper() == "AL" or x.get("news_catalyst") == "BULL") else 0),
             -(1 if x.get("pead_breakout") else 0),
-            -int(x.get("news_strength") or 0),
-            -(1 if x.get("orb_breakout") else 0),
+            -round(float(x.get("mom_score") or 0.0), 2),
             -int(x["score"]),
             -(1 if x.get("rs_leader") else 0),
+            -(1 if x.get("orb_breakout") else 0),
             -float(x.get("vol_ratio", 1.0)),
             -float(x.get("change", 0.0)),
         ),

@@ -2134,6 +2134,85 @@ def get_macro_calendar():
         print(f"Macro calendar error: {e}")
     return result
 
+def _is_spac_or_junk_name(name):
+    low = str(name or "").lower()
+    return any(k in low for k in (
+        "acquisition corp", "acquisition i ", "acquisition ii", "acquisition iii",
+        "blank check", "spac ", "merger sub", "etf", "trust units", "preferred",
+    ))
+
+
+def _fetch_yahoo_live_screener():
+    """api.nasdaq.com engellendiğinde (GitHub Actions IP) Yahoo Finance canlı screener + S&P 500 likit havuzunu çeker."""
+    import requests
+    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36"}
+    by_sym = {}
+    for scr_id in ("day_gainers", "day_losers", "most_actives"):
+        try:
+            r = requests.get(
+                f"https://query1.finance.yahoo.com/v1/finance/screener/predefined/saved?formatted=false&lang=en-US&region=US&scrIds={scr_id}&count=100",
+                headers=headers, timeout=10,
+            )
+            if r.status_code != 200:
+                continue
+            quotes = (((r.json() or {}).get("finance") or {}).get("result") or [{}])[0].get("quotes") or []
+            for q in quotes:
+                if str(q.get("quoteType") or "EQUITY").upper() != "EQUITY":
+                    continue
+                sym = str(q.get("symbol") or "").strip().upper()
+                if not sym or not sym.isalpha() or not (1 <= len(sym) <= 5):
+                    continue
+                if len(sym) == 5 and sym[-1] in ("U", "W", "R", "Q"):
+                    continue
+                name = str(q.get("shortName") or q.get("longName") or sym)[:50]
+                if _is_spac_or_junk_name(name):
+                    continue
+                price = float(q.get("regularMarketPrice") or 0)
+                if price < 1.0:
+                    continue
+                pct = float(q.get("regularMarketChangePercent") or 0)
+                vol = int(q.get("regularMarketVolume") or 0)
+                mcap = float(q.get("marketCap") or 0)
+                sector = str(q.get("sector") or SECTOR_MAP.get(sym) or "Diğer").strip() or "Diğer"
+                if sector != "Diğer":
+                    SECTOR_MAP[sym] = sector
+                by_sym[sym] = {
+                    "symbol": sym,
+                    "name": name,
+                    "sector": sector,
+                    "price": price,
+                    "pct": pct,
+                    "volume": vol,
+                    "dollar_vol": price * vol,
+                    "mcap": mcap,
+                }
+        except Exception as e:
+            print(f"Yahoo screener uyarısı ({scr_id}): {e}")
+    return list(by_sym.values())
+
+
+def _fetch_sp500_symbols():
+    """Yüksek likiditeli S&P 500 hisse listesini (alfabetik A-C çöpü yerine) GitHub CSV'den çeker."""
+    try:
+        import requests
+        r = requests.get("https://raw.githubusercontent.com/datasets/s-and-p-500-companies/main/data/constituents.csv", timeout=10)
+        if r.status_code != 200:
+            return []
+        syms = []
+        for line in r.text.splitlines()[1:]:
+            parts = line.split(",")
+            if not parts:
+                continue
+            s = parts[0].strip().upper().replace(".", "-")
+            if s and s.replace("-", "").isalpha() and 1 <= len(s) <= 5:
+                if len(parts) >= 3 and parts[2].strip():
+                    SECTOR_MAP.setdefault(s, parts[2].strip())
+                syms.append(s)
+        return syms
+    except Exception:
+        return []
+
+
 def _get_us_500_assets(extra_symbols=None):
     """
     Tüm NASDAQ borsasını (4.300+ hisse) tarayarak akıllı aday havuzu oluşturur (10 dk önbellekli):
@@ -2167,8 +2246,14 @@ def _get_us_500_assets(extra_symbols=None):
     for s in NASDAQ100_TICKERS:
         _add(s)
 
-    # 2) Tüm 4.300+ NASDAQ canlı tarayıcısı
+    # 2) Tüm 4.300+ NASDAQ canlı tarayıcısı (engellenirse Yahoo Finance canlı screener + S&P 500 devreye girer)
     rows = _fetch_nasdaq_live_screener()
+    if rows:
+        rows = [x for x in rows if not _is_spac_or_junk_name(x.get("name", ""))]
+    if not rows:
+        rows = _fetch_yahoo_live_screener()
+        if rows:
+            print(f"NASDAQ API engelli -> Yahoo canlı screener aktif ({len(rows)} likit hisse)")
     if rows:
         LIVE_MOVERS_CACHE["total_universe"] = len(rows)
         # Piyasa Genişliği (Yükselen / Düşen) ve Lider Sektörler (OPT Radar tarzı)
@@ -2216,30 +2301,40 @@ def _get_us_500_assets(extra_symbols=None):
         for x in actives[:150]:
             _add(x["symbol"])
 
-        # Kalan kontenjanı piyasa değerine göre en büyük NASDAQ hisseleriyle doldur
+        # Kalan kontenjanı piyasa değerine göre en büyük hisseler + S&P 500 likit liderlerle doldur
         by_mcap = sorted(rows, key=lambda x: x["mcap"], reverse=True)
         for x in by_mcap:
             if len(ordered) >= max_tickers:
                 break
             _add(x["symbol"])
+        if len(ordered) < max_tickers:
+            for sp_sym in _fetch_sp500_symbols():
+                if len(ordered) >= max_tickers:
+                    break
+                _add(sp_sym)
     else:
-        # Yedek: resmi nasdaqlisted.txt (Q + G + S pazarları)
-        try:
-            import requests
-            r = requests.get("https://www.nasdaqtrader.com/dynamic/SymDir/nasdaqlisted.txt", timeout=12)
-            if r.status_code == 200:
-                for line in r.text.splitlines()[1:-1]:
-                    parts = line.split("|")
-                    if len(parts) < 7:
-                        continue
-                    sym, _name, mcat, test_issue, _status, _lot, etf = parts[:7]
-                    sym = sym.strip().upper()
-                    if mcat in ("Q", "G", "S") and test_issue == "N" and etf == "N" and sym.isalpha() and 1 <= len(sym) <= 5:
-                        _add(sym)
-                        if len(ordered) >= max_tickers:
-                            break
-        except Exception as e:
-            print(f"NASDAQ official list fetch error: {e}")
+        # Yedek: önce S&P 500 yüksek likiditeli liderler (alfabetik A-C SPAC tuzağını önler!)
+        for sp_sym in _fetch_sp500_symbols():
+            if len(ordered) >= max_tickers:
+                break
+            _add(sp_sym)
+        if len(ordered) < 250:
+            try:
+                import requests
+                r = requests.get("https://www.nasdaqtrader.com/dynamic/SymDir/nasdaqlisted.txt", timeout=12)
+                if r.status_code == 200:
+                    for line in r.text.splitlines()[1:-1]:
+                        parts = line.split("|")
+                        if len(parts) < 7:
+                            continue
+                        sym, name, mcat, test_issue, _status, _lot, etf = parts[:7]
+                        sym = sym.strip().upper()
+                        if mcat in ("Q", "G", "S") and test_issue == "N" and etf == "N" and sym.isalpha() and 1 <= len(sym) <= 5 and not _is_spac_or_junk_name(name):
+                            _add(sym)
+                            if len(ordered) >= max_tickers:
+                                break
+            except Exception as e:
+                print(f"NASDAQ official list fetch error: {e}")
 
     assets = [
         {"symbol": t, "label": f"{t} (NASDAQ)", "short": t, "category": "NASDAQ",
@@ -2454,11 +2549,43 @@ def _compute_setup_from_df(df, meta):
     avg_dollar_vol = 0.0
     today_dollar_vol = (price * float(vol.iloc[-1])) if (vol is not None and len(vol) >= 1) else 0.0
     if vol is not None and len(vol) >= 20:
-        avg_v = float(vol.tail(20).mean())
+        # Gün içi normal seansta (09:30-16:00 NY) bugünkü kısmi hacmi geçen süreye bölerek gerçek hız (pace) RVOL hesapla
+        raw_today_v = float(vol.iloc[-1])
+        pace_mult = 1.0
+        try:
+            from zoneinfo import ZoneInfo
+            ny_tz = ZoneInfo("America/New_York")
+            ny_now = datetime.now(ny_tz)
+            last_idx = df.index[-1]
+            last_d = last_idx.date() if hasattr(last_idx, "date") else None
+            ny_mins = ny_now.hour * 60 + ny_now.minute
+            if last_d == ny_now.date() and 570 <= ny_mins < 960:
+                elapsed_frac = max(0.10, (ny_mins - 570) / 390.0)
+                pace_mult = 1.0 / elapsed_frac
+        except Exception:
+            pace_mult = 1.0
+        avg_v = float(vol.iloc[-21:-1].mean()) if len(vol) >= 21 else float(vol.tail(20).mean())
         avg_dollar_vol = avg_v * price
         if avg_v > 0:
-            vol_ratio = float(vol.iloc[-1]) / avg_v
+            vol_ratio = (raw_today_v * pace_mult) / avg_v
     eff_dvol = max(avg_dollar_vol, today_dollar_vol)
+
+    # 60/120 günlük risk-ayarlı trend liderliği skoru (5 yıllık backtestte kanıtlanmış çekirdek metrik)
+    ret60_pct = 0.0
+    ret120_pct = 0.0
+    mom_score = 0.0
+    try:
+        if len(close) >= 61 and float(close.iloc[-61]) > 0:
+            r60 = (price / float(close.iloc[-61])) - 1.0
+            ret60_pct = round(r60 * 100.0, 2)
+            r120 = (price / float(close.iloc[-121])) - 1.0 if (len(close) >= 121 and float(close.iloc[-121]) > 0) else r60
+            ret120_pct = round(r120 * 100.0, 2)
+            vol60 = float(close.pct_change().dropna().tail(60).std() * (252.0 ** 0.5))
+            if vol60 != vol60 or vol60 <= 0:
+                vol60 = 0.30
+            mom_score = round(((0.5 * r60 + 0.5 * r120) / max(vol60, 0.15)), 3)
+    except Exception:
+        pass
 
     atr_pct = (atr / price) * 100.0 if price > 0 else 2.0
 
@@ -2677,6 +2804,7 @@ def _compute_setup_from_df(df, meta):
         "early_rocket": early_rocket,
         "oversold_bounce": oversold_bounce,
         "rs_vs_ndx": rs_vs_ndx, "rs_leader": rs_leader,
+        "ret60_pct": ret60_pct, "ret120_pct": ret120_pct, "mom_score": mom_score,
         "risk_score": risk_score, "risk_label": risk_label, "risk_level": risk_level,
         "horizons": horizons,
         "confirmations": confirmations, "score": score,
@@ -3037,11 +3165,11 @@ def _format_option_short(underlying, expiry, strike, side):
 
 def pick_option_contract_from_chain(
     symbol, side, chain_df, expiry, dte, underlying_price, target_price,
-    max_cost_usd=300.0, min_cost_usd=65.0, max_iv_pct=110.0
+    max_cost_usd=180.0, min_cost_usd=80.0, max_iv_pct=90.0
 ):
     """
-    Opsiyon zincirinden ($65-$300 kontrat bütçesi, IV <=%110, dar spread <=%12/%15, likit hacim/OI,
-    yüksek gamma ATM/yakın-OTM uyumlu) en kaliteli CALL veya PUT kontratını seçer.
+    Opsiyon zincirinden ($80-$180 kontrat bütçesi, IV <=%90, dar spread <=%10/%12, yüksek likidite,
+    21-45 DTE dengeli ATM/yakın-OTM uyumlu) en kaliteli CALL veya PUT kontratını seçer.
     """
     import math
     if chain_df is None or len(chain_df) == 0:
@@ -3074,7 +3202,7 @@ def pick_option_contract_from_chain(
         if entry_px <= 0:
             continue
         spread_pct = ((ask - bid) / ask) if (bid > 0 and ask > 0) else 0.08
-        max_spread = 0.15 if (ask <= 1.25 and (ask - bid) <= 0.15) else 0.12
+        max_spread = 0.12 if (ask <= 1.25 and (ask - bid) <= 0.12) else 0.10
         if bid > 0 and ask > 0 and spread_pct > max_spread:
             continue
         mid = ((bid + ask) / 2.0) if (bid > 0 and ask > 0) else entry_px
@@ -3083,7 +3211,7 @@ def pick_option_contract_from_chain(
             continue
         vol = int(_opt_num(row.get("volume"), 0.0))
         oi = int(_opt_num(row.get("openInterest"), 0.0))
-        if vol < 30 and oi < 150:
+        if vol < 50 and oi < 250:
             continue
         iv_raw = _opt_num(row.get("impliedVolatility"), 0.0)
         iv_pct = round(iv_raw * 100.0 if iv_raw <= 5.0 else iv_raw, 1)
@@ -3123,8 +3251,8 @@ def pick_option_contract_from_chain(
     return cands[0][1]
 
 
-def select_best_option_contract(symbol, side, underlying_price, target_price, max_cost_usd=300.0, min_cost_usd=65.0, max_iv_pct=110.0):
-    """Yahoo Finance opsiyon zincirinden 7-21 gün yüksek gamma (yedek 22-45 gün, IV <= %110) en likit CALL/PUT kontratını seçer."""
+def select_best_option_contract(symbol, side, underlying_price, target_price, max_cost_usd=180.0, min_cost_usd=80.0, max_iv_pct=90.0):
+    """Yahoo Finance opsiyon zincirinden 21-45 gün (yedek 14-20 gün, IV <= %90) en likit CALL/PUT kontratını seçer."""
     try:
         import yfinance as yf
         tk = yf.Ticker(symbol)
@@ -3136,9 +3264,9 @@ def select_best_option_contract(symbol, side, underlying_price, target_price, ma
         for e in exps:
             try:
                 dte = (datetime.strptime(e[:10], "%Y-%m-%d").date() - today).days
-                if 7 <= dte <= 21:
+                if 21 <= dte <= 45:
                     primary.append((dte, e))
-                elif 22 <= dte <= 45:
+                elif 14 <= dte <= 20:
                     fallback.append((dte, e))
             except Exception:
                 continue
@@ -3386,7 +3514,7 @@ def _enrich_with_options_and_news(setups, top_n=22, priority_symbols=None):
         if len(to_enrich) >= cap:
             break
 
-    for s in to_enrich:
+    for idx_enr, s in enumerate(to_enrich):
         sym = s["symbol"]
         s["enriched"] = True
         extra_notes = []
@@ -3481,7 +3609,10 @@ def _enrich_with_options_and_news(setups, top_n=22, priority_symbols=None):
                     for it in news_items[:4]
                 ]
             if chart_ai and hasattr(chart_ai, "evaluate_news_trade_decision"):
-                dec = chart_ai.evaluate_news_trade_decision(sym, news_items, setup_context=s)
+                _use_ai = (idx_enr < 12) or (sym.upper() in prio_set)
+                if _use_ai and idx_enr > 0:
+                    time.sleep(0.35)
+                dec = chart_ai.evaluate_news_trade_decision(sym, news_items, setup_context=s, use_ai=_use_ai)
             else:
                 # Güvenli minimum yedek (chart_ai yoksa)
                 fresh_c = sum(1 for it in news_items if it.get("fresh", True))

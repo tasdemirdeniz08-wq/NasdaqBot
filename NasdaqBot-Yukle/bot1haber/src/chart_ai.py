@@ -145,25 +145,40 @@ _CLICKBAIT_NEWS = (
     "beats the industry", "beats the market", "beats the s&p", "stocks to buy",
     "unusual volume movers", "top us stock gainers", "penny stock surges",
     "dalal street", "mutual fund",
+    "these 3 stocks", "these 5 stocks", "dividend king", "poised to outperform",
+    "analyst insights", "price targets & recommendations", "stock chart & technical analysis",
+    "stock price, news, quote and history", "stock forecasts", "which stock could lead",
+)
+
+_SPAC_NOISE = (
+    "acquisition i corp", "acquisition ii corp", "acquisition iii corp",
+    "acquisition corp", "acquisition ltd", "blank check", "capital corp",
 )
 
 _POS_CATALYST_PHRASES = (
     "beats estimates", "beat estimates", "earnings beat", "raises guidance", "raised guidance", "hikes guidance",
     "strong guidance", "guidance raised", "outlook raised", "outlook hiked",
     "fda approval", "fda approves", "fda clears", "breakthrough therapy",
-    "wins contract", "major contract", "awarded contract", "strategic partnership", "partnership with",
-    "upgraded to buy", "upgrade to outperform", "price target raised", "raises price target",
+    "wins contract", "major contract", "awarded contract", "extends contract", "strategic partnership", "partnership with",
+    "upgraded to buy", "upgraded to outperform", "upgrade to outperform", "upgrade to buy",
+    "price target raised", "raises price target", "raised to",
     "raises target", "boosts price target", "hikes price target",
-    "bullish", "coverage initiation", "initiates coverage", "initiated at", "outperform", "overweight", "buy rating",
-    "positive data", "positive results", "met primary", "primary endpoint", "phase 3", "phase 2",
-    "acquisition", "to acquire", "buyout", "merger", "licensing deal",
+    "bullish coverage", "bullish initiation", "coverage initiation", "initiates coverage", "initiated at",
+    "buy rating", "maintained buy", "maintains buy", "reiterates buy", "overweight rating",
+    "positive data", "positive results", "met primary", "primary endpoint", "phase 3 success", "phase 3 data",
+    "to acquire", "acquisition of", "agrees to acquire", "merger agreement", "buyout deal", "licensing deal",
     "shares jump", "shares surge", "shares soar", "shares rally",
     "stock jumps", "stock surges", "stock soars", "soars to", "jumps following", "surges after",
     "rallies on", "rallies after", "multi-million", "billion-dollar", "billion dollar",
-    "share buyback", "buyback program", "record revenue", "record earnings",
-    "surges on", "soars on", "jumps on", "beat", "upgrade", "approval", "contract", "partnership",
+    "share buyback", "buyback program", "buyback authorization", "completes eur", "record revenue", "record earnings",
+    "surges on", "soars on", "jumps on", "approval", "contract with",
     "rekor", "onay", "anlaşma", "beklentiyi aştı",
 )
+
+
+def _has_phrase(text_low, phrase):
+    """Kelime sınırı ile eşleşme ('cut' kelimesi 'Arcutis' içinde eşleşmesin)."""
+    return bool(re.search(rf"(?<![a-z0-9]){re.escape(phrase)}(?![a-z0-9])", text_low))
 
 _NON_TICKER_ACRONYMS = {
     "FDA", "SEC", "DOJ", "FTC", "CEO", "CFO", "COO", "CTO", "IPO", "ETF",
@@ -182,9 +197,18 @@ def _is_relevant_headline(symbol, title, source=""):
     low = t.lower()
     if "dalal street" in low:
         return False
+    if any(sp in low for sp in _SPAC_NOISE):
+        return False
 
     has_exact_upper = bool(re.search(rf"(?<![A-Za-z]){re.escape(sym_up)}(?![A-Za-z])", t))
     has_dollar_sym = bool(re.search(rf"\${re.escape(sym_up)}(?![A-Za-z])", t))
+
+    # Başka bir şirketin satın alma / sürüş haberi (ör. "PANW to Acquire..." FTNT için, "SpaceX..." PLTR için)
+    acq_m = re.match(r"^\s*([A-Z]{2,5})\s+(?i:to acquire|acquires|agrees to|announces|downgraded|upgraded|surges|soars|jumps|falls|plunges)", t)
+    if acq_m and acq_m.group(1) not in _NON_TICKER_ACRONYMS and acq_m.group(1) != sym_up:
+        return False
+    if ("spacex" in low or "x-energy" in low) and not (has_exact_upper or has_dollar_sym):
+        return False
 
     raw_tickers = []
     for m in re.finditer(r"\(([A-Z]{2,5})\)|(?:NASDAQ|NYSE|AMEX)\s*:\s*([A-Z]{2,5})", t):
@@ -201,8 +225,10 @@ def _is_relevant_headline(symbol, title, source=""):
     return True
 
 _NEG_CATALYST_PHRASES = (
-    "misses", "downgrade", "lawsuit", "probe", "cut", "plunge", "slump", "tumbles",
-    "drops on", "falls on", "warning", "weak guidance", "loss widens",
+    "misses", "missed", "miss estimates", "downgrade", "downgraded", "lawsuit", "probe",
+    "cut", "cuts", "price target cut", "cuts price target", "slashed",
+    "plunge", "plunges", "plunged", "slump", "slumps", "slumped",
+    "tumbles", "tumbled", "drops on", "falls on", "warning", "weak guidance", "loss widens",
     "zarar", "soruşturma", "düşüş", "beklenti altı",
 )
 
@@ -245,7 +271,7 @@ def _format_news_verdict(verdict, strength, reason, fresh_count, source):
     }
 
 
-def evaluate_news_trade_decision(symbol, news_items, setup_context=None):
+def evaluate_news_trade_decision(symbol, news_items, setup_context=None, use_ai=True):
     """
     Hisseye özel haberleri tarayarak yapılandırılmış işlem kararı üretir:
     AL (taze somut pozitif katalizör), BEKLE (clickbait/nötr/eski), UZAK_DUR (kırmızı bayrak/negatif).
@@ -272,14 +298,14 @@ def evaluate_news_trade_decision(symbol, news_items, setup_context=None):
             continue
         low = it["title"].lower()
         for rf in _RED_FLAG_NEWS:
-            if rf in low:
+            if _has_phrase(low, rf):
                 return _format_news_verdict(
                     "UZAK_DUR", -10, f"Kırmızı bayrak haber: {it['title'][:90]}", len(fresh_items), "KURAL-VETO"
                 )
 
     # 2) Groq AI Yapılandırılmış JSON Kararı
     api_key = os.getenv("GROQ_API_KEY", "").strip()
-    if api_key and not _GROQ_AUTH_FAILED:
+    if use_ai and api_key and not _GROQ_AUTH_FAILED:
         lines = []
         for it in rel_items[:5]:
             if it["age_hours"] is not None:
@@ -345,8 +371,8 @@ def evaluate_news_trade_decision(symbol, news_items, setup_context=None):
     neg_title = ""
     for it in non_clickbait_fresh:
         low = it["title"].lower()
-        p_cnt = sum(1 for kw in _POS_CATALYST_PHRASES if kw in low)
-        n_cnt = sum(1 for kw in _NEG_CATALYST_PHRASES if kw in low)
+        p_cnt = sum(1 for kw in _POS_CATALYST_PHRASES if _has_phrase(low, kw))
+        n_cnt = sum(1 for kw in _NEG_CATALYST_PHRASES if _has_phrase(low, kw))
         if p_cnt > 0 and not pos_title:
             pos_title = it["title"]
         if n_cnt > 0 and not neg_title:

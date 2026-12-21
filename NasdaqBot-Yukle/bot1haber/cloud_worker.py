@@ -1088,30 +1088,31 @@ def main():
 
             is_hybrid = (_pt.PAPER_STRATEGY == "hybrid")
             rth_entry_ok = bool(server.is_entry_window_open() and (not macro.get("high_vol_alert")))
-            allow_puts = bool(rth_entry_ok and float(regime.get("ndx_chg", 0) or 0) <= 0.8)
-            allow_news_puts = bool(rth_entry_ok)
+            allow_opts = bool(_pt.ALLOW_OPTIONS)
+            allow_puts = bool(allow_opts and rth_entry_ok and float(regime.get("ndx_chg", 0) or 0) <= 0.8)
+            allow_news_puts = bool(allow_opts and rth_entry_ok)
             allow_sel_longs = bool(shield.get("allow_selective_longs"))
-            pm_scalp_ok = bool(("PRE-MARKET" in market_status) and server.is_premarket_scalp_window() and (not macro.get("high_vol_alert")))
+            pm_scalp_ok = bool(_pt.PREMARKET_SCALP_ENABLED and ("PRE-MARKET" in market_status) and server.is_premarket_scalp_window() and (not macro.get("high_vol_alert")))
             print(
                 f"Giriş Matrisi: Long={shield['allowed']} | SeçiciAyıLong={allow_sel_longs} | "
-                f"Roket={bool(shield.get('allow_rocket', shield['allowed']))} | "
-                f"PUT={allow_puts} | HaberPUT={allow_news_puts} | PM-Scalp={pm_scalp_ok}"
+                f"Roket={bool(_pt.ROCKET_SLOT_ENABLED and shield.get('allow_rocket', shield['allowed']))} | "
+                f"OPS={allow_opts} | PUT={allow_puts} | HaberPUT={allow_news_puts} | PM-Scalp={pm_scalp_ok}"
             )
             pm_cands = []
             if pm_scalp_ok:
                 pm_cands = server.fetch_live_premarket_candidates(max_candidates=6)
                 print(f"Pre-Market Scalp taraması: {len(pm_cands)} aday")
-            opt_selector = server.select_best_option_contract if _pt.PAPER_STRATEGY in ("hybrid", "stocks_options") else None
+            opt_selector = server.select_best_option_contract if (allow_opts and _pt.PAPER_STRATEGY in ("hybrid", "stocks_options")) else None
             eff_scale = min(float(regime.get("scale", 1.0) or 1.0), 0.70) if (shield.get("selective_mode") or allow_sel_longs) else float(regime.get("scale", 1.0) or 1.0)
             core_pos_count = sum(1 for p in _st0.get("positions", []) if p.get("is_core_etf"))
             if is_hybrid:
                 if core_pos_count == 0:
-                    act_exp_frac, act_opt_slots, act_stk_slots = 0.95, 3, 2
+                    act_exp_frac, act_opt_slots, act_stk_slots = 0.85, (1 if allow_opts else 0), 3
                 elif core_pos_count == 1:
-                    act_exp_frac, act_opt_slots, act_stk_slots = 0.65, 2, 1
+                    act_exp_frac, act_opt_slots, act_stk_slots = 0.65, (1 if allow_opts else 0), 2
                 else:
-                    act_exp_frac, act_opt_slots, act_stk_slots = 0.40, 2, 1
-                print(f"Hibrit Dağılım: Core={core_pos_count} ETF -> Aktif Tavan %{int(act_exp_frac*100)} (Hisse:{act_stk_slots}, OPS(CALL/PUT):{act_opt_slots}, Roket:1)")
+                    act_exp_frac, act_opt_slots, act_stk_slots = 0.50, (1 if allow_opts else 0), 2
+                print(f"Hibrit Dağılım: Core={core_pos_count} ETF -> Aktif Tavan %{int(act_exp_frac*100)} (Hisse:{act_stk_slots}, OPS:{act_opt_slots}, Roket:{1 if _pt.ROCKET_SLOT_ENABLED else 0})")
             else:
                 act_exp_frac, act_opt_slots, act_stk_slots = None, None, None
             res = _pt.process_scan(
@@ -1121,7 +1122,7 @@ def main():
                 regime_scale=eff_scale,
                 allow_new_entries=shield["allowed"],
                 allow_selective_longs=allow_sel_longs,
-                allow_rocket_entries=bool(shield.get("allow_rocket", shield["allowed"])),
+                allow_rocket_entries=bool(_pt.ROCKET_SLOT_ENABLED and shield.get("allow_rocket", shield["allowed"])),
                 allow_put_entries=(allow_puts and _pt.ALLOW_PUT_OPTIONS),
                 allow_news_puts=(allow_news_puts and _pt.ALLOW_PUT_OPTIONS),
                 allow_premarket_scalp=pm_scalp_ok,
