@@ -1107,9 +1107,9 @@ def main():
             core_pos_count = sum(1 for p in _st0.get("positions", []) if p.get("is_core_etf"))
             if is_hybrid:
                 if core_pos_count == 0:
-                    act_exp_frac, act_opt_slots, act_stk_slots = 0.85, (1 if allow_opts else 0), 3
+                    act_exp_frac, act_opt_slots, act_stk_slots = 0.90, (2 if allow_opts else 0), 2
                 elif core_pos_count == 1:
-                    act_exp_frac, act_opt_slots, act_stk_slots = 0.65, (1 if allow_opts else 0), 2
+                    act_exp_frac, act_opt_slots, act_stk_slots = 0.65, (2 if allow_opts else 0), 1
                 else:
                     act_exp_frac, act_opt_slots, act_stk_slots = 0.50, (1 if allow_opts else 0), 2
                 print(f"Hibrit Dağılım: Core={core_pos_count} ETF -> Aktif Tavan %{int(act_exp_frac*100)} (Hisse:{act_stk_slots}, OPS:{act_opt_slots}, Roket:{1 if _pt.ROCKET_SLOT_ENABLED else 0})")
