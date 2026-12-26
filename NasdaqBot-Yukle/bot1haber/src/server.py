@@ -1941,9 +1941,14 @@ def fetch_live_premarket_candidates(max_candidates=6):
                         s_sym = str(row.get("symbol") or "").strip().upper()
                         if s_sym:
                             raw_syms.append(s_sym)
+                            raw_chg = str(row.get("change") or "")
                             api_vol = int(_parse_num(row.get("volume")))
+                            if api_vol == 0 and sec_key == "MostActiveByShareVolume" and "%" not in raw_chg:
+                                api_vol = int(_parse_num(raw_chg))
                             api_price = _parse_num(row.get("lastSalePrice"))
                             api_pct = _parse_num(row.get("percentageChange"))
+                            if api_pct == 0.0 and "%" in raw_chg:
+                                api_pct = _parse_num(raw_chg)
                             prev_m = api_meta.get(s_sym, {})
                             api_meta[s_sym] = {
                                 "api_vol": max(api_vol, prev_m.get("api_vol", 0)),
@@ -2397,38 +2402,34 @@ def _calc_bear_levels(price, atr):
     """PUT opsiyonları için +8%..+10% dayanak stop ve -%12 dayanak hedefi hesaplar."""
     p = float(price)
     a = max(float(atr or p * 0.025), p * 0.008)
-    b_stop = min(max(p + 2.20 * a, p * 1.08), p * 1.10)
-    b_tp1 = p * 0.88
+    b_stop = min(max(p + 0.90 * a, p * 1.025), p * 1.040)
+    b_tp1 = p * 0.90
     return _fmt_price(b_stop), _fmt_price(b_tp1)
 
 
 def _calc_trade_levels(price, breakout, support_1, support_2, atr):
-    """Fiyat bazlı tutarlı stop (-%8.0..-10.0), giriş kademeleri ve pozitif R:R hedefleri hesaplar."""
+    """Fiyat bazlı tutarlı sıkı stop (-%2.0..-%4.0), giriş kademeleri ve pozitif R:R hedefleri hesaplar."""
     price = float(price)
     atr = max(float(atr or price * 0.025), price * 0.008)
     breakout = max(float(breakout or price * 1.02), price * 1.005)
-    support_1 = float(support_1 or price * 0.94)
-    support_2 = float(support_2 or price * 0.90)
+    support_1 = float(support_1 or price * 0.97)
+    support_2 = float(support_2 or price * 0.94)
 
-    raw_stop = max(support_1 - 0.80 * atr, price - 2.20 * atr, price * 0.90)
-    stop_loss = min(max(raw_stop, price * 0.90), price * 0.92)
+    raw_stop = max(support_1 - 0.30 * atr, price - 0.90 * atr, price * 0.960)
+    stop_loss = min(max(raw_stop, price * 0.960), price * 0.980)
 
-    risk_span = max(price - stop_loss, price * 0.08)
-    entry_1 = min(price * 0.992, max(stop_loss + 0.65 * risk_span, (price + support_1) / 2.0))
-    if entry_1 <= stop_loss:
-        entry_1 = (stop_loss + price) / 2.0
-    entry_2 = min(entry_1 * 0.992, max(stop_loss + 0.30 * risk_span, (support_1 + support_2) / 2.0))
-    if entry_2 <= stop_loss:
-        entry_2 = (stop_loss + entry_1) / 2.0
+    risk_span = max(price - stop_loss, price * 0.020)
+    entry_1 = stop_loss + 0.65 * risk_span
+    entry_2 = stop_loss + 0.30 * risk_span
     entry_breakout = max(breakout * 1.003, price * 1.005)
 
-    risk = max(price - stop_loss, price * 0.08)
-    risk_pct = (risk / price) * 100.0 if price > 0 else 8.0
+    risk = max(price - stop_loss, price * 0.020)
+    risk_pct = (risk / price) * 100.0 if price > 0 else 3.0
 
-    tp1 = min(max(breakout, price + 1.35 * risk, price * 1.11), price * 1.18)
-    tp2 = max(tp1 * 1.07, price + 2.2 * risk)
-    tp3 = max(tp2 * 1.09, price + 3.2 * risk)
-    rr_ratio = (tp2 - price) / risk if risk > 0 else 2.0
+    tp1 = min(max(breakout, price + 2.2 * risk, price * 1.075), price * 1.15)
+    tp2 = max(tp1 * 1.06, price + 3.5 * risk)
+    tp3 = max(tp2 * 1.08, price + 5.0 * risk)
+    rr_ratio = (tp2 - price) / risk if risk > 0 else 2.5
 
     return {
         "breakout": _fmt_price(breakout),
@@ -3165,11 +3166,11 @@ def _format_option_short(underlying, expiry, strike, side):
 
 def pick_option_contract_from_chain(
     symbol, side, chain_df, expiry, dte, underlying_price, target_price,
-    max_cost_usd=180.0, min_cost_usd=80.0, max_iv_pct=90.0
+    max_cost_usd=190.0, min_cost_usd=70.0, max_iv_pct=85.0
 ):
     """
-    Opsiyon zincirinden ($80-$180 kontrat bütçesi, IV <=%90, dar spread <=%10/%12, yüksek likidite,
-    21-45 DTE dengeli ATM/yakın-OTM uyumlu) en kaliteli CALL veya PUT kontratını seçer.
+    Opsiyon zincirinden ($70-$190 kontrat bütçesi, IV <=%85, gerçek bid>0 zorunlu, dar spread <=%10/%12,
+    yüksek likidite vol>=100 VE oi>=300, 10-30 DTE tatlı-gamma ATM/yakın-OTM uyumlu) en kaliteli CALL veya PUT kontratını seçer.
     """
     import math
     if chain_df is None or len(chain_df) == 0:
@@ -3198,20 +3199,20 @@ def pick_option_contract_from_chain(
         bid = _opt_num(row.get("bid"), 0.0)
         ask = _opt_num(row.get("ask"), 0.0)
         last = _opt_num(row.get("lastPrice"), 0.0)
-        entry_px = ask if ask > 0 else last
-        if entry_px <= 0:
+        if bid <= 0 or ask <= 0 or ask < bid:
             continue
-        spread_pct = ((ask - bid) / ask) if (bid > 0 and ask > 0) else 0.08
-        max_spread = 0.12 if (ask <= 1.25 and (ask - bid) <= 0.12) else 0.10
-        if bid > 0 and ask > 0 and spread_pct > max_spread:
+        entry_px = ask
+        spread_pct = (ask - bid) / ask
+        max_spread = 0.12 if (ask <= 1.25 and (ask - bid) <= 0.10) else 0.10
+        if spread_pct > max_spread:
             continue
-        mid = ((bid + ask) / 2.0) if (bid > 0 and ask > 0) else entry_px
+        mid = (bid + ask) / 2.0
         cost_usd = entry_px * 100.0
         if not (min_cost_usd <= cost_usd <= max_cost_usd):
             continue
         vol = int(_opt_num(row.get("volume"), 0.0))
         oi = int(_opt_num(row.get("openInterest"), 0.0))
-        if vol < 50 and oi < 250:
+        if vol < 100 or oi < 300:
             continue
         iv_raw = _opt_num(row.get("impliedVolatility"), 0.0)
         iv_pct = round(iv_raw * 100.0 if iv_raw <= 5.0 else iv_raw, 1)
@@ -3251,8 +3252,8 @@ def pick_option_contract_from_chain(
     return cands[0][1]
 
 
-def select_best_option_contract(symbol, side, underlying_price, target_price, max_cost_usd=180.0, min_cost_usd=80.0, max_iv_pct=90.0):
-    """Yahoo Finance opsiyon zincirinden 21-45 gün (yedek 14-20 gün, IV <= %90) en likit CALL/PUT kontratını seçer."""
+def select_best_option_contract(symbol, side, underlying_price, target_price, max_cost_usd=190.0, min_cost_usd=70.0, max_iv_pct=85.0):
+    """Yahoo Finance opsiyon zincirinden 10-30 gün tatlı-gamma (yedek 31-45 gün, IV <= %85, bid>0, vol>=100 & oi>=300) en likit CALL/PUT kontratını seçer."""
     try:
         import yfinance as yf
         tk = yf.Ticker(symbol)
@@ -3264,9 +3265,9 @@ def select_best_option_contract(symbol, side, underlying_price, target_price, ma
         for e in exps:
             try:
                 dte = (datetime.strptime(e[:10], "%Y-%m-%d").date() - today).days
-                if 21 <= dte <= 45:
+                if 10 <= dte <= 30:
                     primary.append((dte, e))
-                elif 14 <= dte <= 20:
+                elif 31 <= dte <= 45:
                     fallback.append((dte, e))
             except Exception:
                 continue
