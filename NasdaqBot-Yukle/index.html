@@ -177,6 +177,34 @@
   }
   .row-item:last-child { border-bottom: none; }
   .disc { text-align: center; font-size: 11px; color: #64748b; margin-top: 14px; }
+  /* 2027 v8 Görsel Grafikler & Sağlık Rozetleri */
+  .health-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+  .h-chip {
+    background: var(--card2); border: 1px solid var(--border); border-radius: 9px;
+    padding: 5px 8px; font-size: 10.8px; font-weight: 700; display: flex; align-items: center; gap: 4px;
+  }
+  .h-chip.ok { border-color: rgba(16,185,129,0.4); color: #6ee7b7; }
+  .h-chip.warn { border-color: rgba(251,191,36,0.45); color: #fde68a; }
+  .h-chip.crit { border-color: rgba(244,63,94,0.55); color: #fda4af; }
+  .gauge-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 8px 0; }
+  .gauge-box {
+    background: var(--card2); border: 1px solid rgba(255,255,255,0.05); border-radius: 12px;
+    padding: 8px; display: flex; align-items: center; gap: 10px;
+  }
+  .gauge-meta b { display: block; font-size: 12px; color: var(--text); }
+  .gauge-meta small { display: block; font-size: 10.5px; color: var(--muted); margin-top: 2px; line-height: 1.3; }
+  .ml-bars { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 7px; }
+  .ml-bar-item { font-size: 10.5px; color: var(--muted); }
+  .ml-bar-head { display: flex; justify-content: space-between; font-weight: 700; margin-bottom: 3px; }
+  .ml-track { height: 5px; background: #1e293b; border-radius: 999px; overflow: hidden; }
+  .ml-fill { height: 100%; border-radius: 999px; }
+  .karne-visual { display: grid; grid-template-columns: 140px 1fr; gap: 10px; align-items: center; margin-top: 10px; }
+  .factor-wrap { background: var(--card2); border: 1px solid rgba(255,255,255,0.04); border-radius: 12px; padding: 8px 10px; margin-top: 8px; }
+  .live-sc-pill {
+    margin-top: 8px; background: rgba(56,189,248,0.08); border: 1px solid rgba(56,189,248,0.28);
+    border-radius: 10px; padding: 7px 10px; font-size: 11.2px; display: flex; justify-content: space-between; align-items: center;
+  }
+  .ladder-box { background: var(--card2); border: 1px solid var(--border); border-radius: 11px; padding: 8px 10px; margin-bottom: 9px; }
 </style>
 </head>
 <body>
@@ -215,6 +243,21 @@
       <div id="macroList"></div>
     </div>
 
+    <div class="card" id="healthCard" style="display:none">
+      <div class="card-title"><span>🩺 Sistem Sağlık Bekçisi</span><span id="healthBadge" class="green">-</span></div>
+      <div class="health-chips" id="healthChips"></div>
+    </div>
+
+    <div class="card">
+      <div class="card-title"><span>🧠 2027 AI Ajan Konseyi &amp; Öğrenen Mum Beyni</span><span id="aiBrainBadge" class="blue">v8 Hazır</span></div>
+      <div class="gauge-row" id="aiGauges"></div>
+      <div class="kpi-grid" id="aiBrainKpis"></div>
+      <div id="aiLiveScorecard"></div>
+      <div id="aiFactorChart"></div>
+      <div id="aiDebateList" style="margin-top:8px"></div>
+      <div id="aiLessonList" style="margin-top:6px"></div>
+    </div>
+
     <div class="card">
       <div class="card-title"><span>🚀 Günün En Güçlü 3 Roketi</span><span class="blue" style="cursor:pointer" onclick="switchTab('rockets')">Tümü →</span></div>
       <div id="radarTop3"></div>
@@ -250,6 +293,10 @@
     <div class="card">
       <div class="card-title"><span>🏆 Şeffaf Sinyal Karnesi</span><span class="muted">Gerçek $1.50 Komisyonlu</span></div>
       <div class="kpi-grid" id="karneKpis"></div>
+      <div class="karne-visual" id="karneVisual">
+        <div id="karneDonut"></div>
+        <div id="karnePnlBars"></div>
+      </div>
     </div>
     <div class="card">
       <div class="card-title"><span>🚀 Rekor Kıran & Kapanan İşlemler</span></div>
@@ -296,6 +343,7 @@
       <button class="close-btn" onclick="closeModal()">✕</button>
     </div>
     <div class="tv-wrap" id="tvContainer"></div>
+    <div id="mPriceLadder"></div>
     <div id="mLevels" class="levels" style="border-top:none;padding-top:0;margin-bottom:8px"></div>
     <div id="mExtra" style="font-size:12px;color:var(--muted);line-height:1.5"></div>
     <div class="slider-box">
@@ -357,6 +405,10 @@ function rocketCardHTML(s) {
   const g = hz.gunluk || {}, sw = hz.swing_2_3 || {}, w = hz.haftalik || {};
   const tags = [];
   if (s.pead_breakout) tags.push('📈 PEAD');
+  if (s.ml_model_ready && s.ml_prob_pct !== null && s.ml_prob_pct !== undefined) tags.push('🧠 ML %' + Math.round(s.ml_prob_pct));
+  if (s.council_verdict === 'ONAY') tags.push('👑 Konsey ONAY' + (s.council_confidence ? ' %'+s.council_confidence : ''));
+  else if (s.council_verdict === 'RED') tags.push('⛔ Konsey RED');
+  if (s.candle_patterns && s.candle_patterns.length) tags.push(escHtml(s.candle_patterns[0]));
   if (s.news_verdict === 'AL') tags.push('📰 Haber AL');
   else if (s.news_veto || s.news_verdict === 'UZAK_DUR') tags.push('🚫 Haber VETO');
   if (s.orb_breakout) tags.push('🚀 ORB');
@@ -367,10 +419,21 @@ function rocketCardHTML(s) {
   if (s.analyst_target && (s.analyst_upside_pct||0) >= 15) tags.push('🏦 WS +' + s.analyst_upside_pct.toFixed(0) + '%');
   if (s.inst_pct && s.inst_pct >= 50) tags.push('🏛️ Kurumsal %' + Math.round(s.inst_pct));
   const newsLine = s.latest_news ? `<div style="font-size:11.5px;color:var(--muted);margin-top:6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">📰 ${escHtml(s.latest_news)}</div>` : '';
+  let mlBarsHtml = '';
+  if (s.ml_model_ready && s.ml_prob_pct !== null && s.ml_prob_pct !== undefined) {
+    const dp = Math.max(0, Math.min(100, Number(s.ml_prob_pct)));
+    const mp = Math.max(0, Math.min(100, Number(s.ml_move_prob_pct ?? 50)));
+    const dc = dp >= 54 ? '#10b981' : (dp >= 48 ? '#fbbf24' : '#f43f5e');
+    const mc = mp >= 50 ? '#38bdf8' : '#64748b';
+    mlBarsHtml = `<div class="ml-bars">
+      <div class="ml-bar-item"><div class="ml-bar-head"><span>🧠 ML Yön</span><span style="color:${dc}">%${Math.round(dp)}</span></div><div class="ml-track"><div class="ml-fill" style="width:${dp.toFixed(0)}%;background:${dc}"></div></div></div>
+      <div class="ml-bar-item"><div class="ml-bar-head"><span>⚡ Enerji</span><span style="color:${mc}">%${Math.round(mp)}</span></div><div class="ml-track"><div class="ml-fill" style="width:${mp.toFixed(0)}%;background:${mc}"></div></div></div>
+    </div>`;
+  }
   return `
-    <div class="rocket" onclick="openDetail('${s.short}')">
+    <div class="rocket" onclick="openDetail('${escHtml(s.short)}')">
       <div class="r-top">
-        <div class="r-sym">${s.short} <span class="r-sec">· ${s.sector || 'NASDAQ'}</span></div>
+        <div class="r-sym">${escHtml(s.short)} <span class="r-sec">· ${escHtml(s.sector || 'NASDAQ')}</span></div>
         <div class="score-badge ${scCls}">${s.score}/100</div>
       </div>
       <div class="r-mid">
@@ -378,6 +441,7 @@ function rocketCardHTML(s) {
         <div class="r-risk">${s.risk_label || ''}</div>
       </div>
       ${tags.length ? `<div class="badges">${tags.map(t=>`<span class="b-tag">${t}</span>`).join('')}</div>` : ''}
+      ${mlBarsHtml}
       <div class="hz-row">
         <div class="hz-box">Günlük <b class="${g.decision==='AL'?'green':(g.decision==='SAT'?'red':'gold')}">${g.decision||'-'} (${g.score||'-'})</b></div>
         <div class="hz-box">2-3 Gün <b class="${sw.decision==='AL'?'green':(sw.decision==='SAT'?'red':'gold')}">${sw.decision||'-'} (${sw.score||'-'})</b></div>
@@ -436,6 +500,8 @@ function renderAll() {
   }
 
   const rockets = DATA.rockets || [];
+  renderHealthCard();
+  renderAiCouncilCard();
   document.getElementById('radarTop3').innerHTML = rockets.slice(0, 3).map(rocketCardHTML).join('') || '<div class="empty">Veri bekleniyor...</div>';
 
   const movers = DATA.movers || [];
@@ -469,6 +535,125 @@ function renderAll() {
   renderKarneAndPortfolio();
 }
 
+function svgRadialGauge(val, minV, maxV, color, label) {
+  const num = Number(val);
+  const hasVal = val !== null && val !== undefined && !isNaN(num);
+  const frac = hasVal ? Math.max(0.03, Math.min(1, (num - minV) / Math.max(0.001, maxV - minV))) : 0;
+  const r = 24, circ = 2 * Math.PI * r, dash = (circ * frac).toFixed(1);
+  return `<svg width="62" height="62" viewBox="0 0 62 62" style="flex-shrink:0">
+    <circle cx="31" cy="31" r="${r}" fill="none" stroke="#1e293b" stroke-width="6.5"/>
+    <circle cx="31" cy="31" r="${r}" fill="none" stroke="${color}" stroke-width="6.5" stroke-linecap="round"
+      stroke-dasharray="${dash} ${circ.toFixed(1)}" transform="rotate(-90 31 31)"/>
+    <text x="31" y="34" text-anchor="middle" fill="#f8fafc" font-size="11.5" font-weight="800">${hasVal ? label : '-'}</text>
+  </svg>`;
+}
+
+function renderHealthCard() {
+  const h = DATA.health;
+  const card = document.getElementById('healthCard');
+  const bdg = document.getElementById('healthBadge');
+  const chips = document.getElementById('healthChips');
+  if (!card || !bdg || !chips) return;
+  if (!h || !h.checks || !h.checks.length) { card.style.display = 'none'; return; }
+  card.style.display = 'block';
+  const st = h.status || 'UYARI';
+  bdg.textContent = `${st === 'SAĞLAM' ? '🟢' : (st === 'KRİTİK' ? '🔴' : '🟡')} ${st} · ${h.score ?? '-'}/100`;
+  bdg.className = st === 'SAĞLAM' ? 'green' : (st === 'KRİTİK' ? 'red' : 'gold');
+  card.style.borderColor = st === 'KRİTİK' ? 'rgba(244,63,94,0.6)' : (st === 'UYARI' ? 'rgba(251,191,36,0.4)' : 'rgba(16,185,129,0.35)');
+  chips.innerHTML = h.checks.map(c => {
+    const cls = c.level === 'OK' ? 'ok' : (c.level === 'KRİTİK' ? 'crit' : 'warn');
+    const ic = c.level === 'OK' ? '✅' : (c.level === 'KRİTİK' ? '🚨' : '⚠️');
+    return `<div class="h-chip ${cls}" title="${escHtml(c.detail || '')}">${ic} ${escHtml(c.name)}</div>`;
+  }).join('');
+}
+
+function renderFactorChart(weights) {
+  const el = document.getElementById('aiFactorChart');
+  if (!el) return;
+  if (!weights || !weights.length) { el.innerHTML = ''; return; }
+  const rows = weights.slice(0, 8);
+  const maxAbs = Math.max(0.05, ...rows.map(r => Math.abs(Number(r[1]) || 0)));
+  const W = 460, rowH = 21, H = rows.length * rowH + 22, midX = 278, barMax = 135;
+  const bars = rows.map((r, i) => {
+    const name = String(r[0] || '').slice(0, 22);
+    const val = Number(r[1]) || 0;
+    const bw = Math.max(3, (Math.abs(val) / maxAbs) * barMax);
+    const x = val >= 0 ? midX : midX - bw;
+    const y = 18 + i * rowH;
+    const col = val >= 0 ? '#10b981' : '#f43f5e';
+    const tx = val >= 0 ? (midX + bw + 5) : (midX - bw - 5);
+    const anc = val >= 0 ? 'start' : 'end';
+    return `<text x="6" y="${y + 11}" fill="#cbd5e1" font-size="10.2" font-weight="600">${escHtml(name)}</text>
+      <rect x="${x.toFixed(1)}" y="${y + 2}" width="${bw.toFixed(1)}" height="12" rx="3" fill="${col}" opacity="0.88"/>
+      <text x="${tx.toFixed(1)}" y="${y + 11}" fill="${col}" font-size="9.5" font-weight="700" text-anchor="${anc}">${val>=0?'+':''}${val.toFixed(3)}</text>`;
+  }).join('');
+  el.innerHTML = `<div class="factor-wrap">
+    <svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto">
+      <text x="6" y="11" fill="#94a3b8" font-size="10" font-weight="700">MODEL FAKTÖR AĞIRLIKLARI (BOĞA YÖNÜ)</text>
+      <line x1="${midX}" y1="16" x2="${midX}" y2="${H - 4}" stroke="#475569" stroke-width="1" stroke-dasharray="3 2"/>
+      ${bars}
+    </svg>
+  </div>`;
+}
+
+function renderAiCouncilCard() {
+  const b = DATA.ai_brain || (DATA.paper && DATA.paper.ai_brain) || {};
+  const gEl = document.getElementById('aiGauges');
+  const kEl = document.getElementById('aiBrainKpis');
+  const lcEl = document.getElementById('aiLiveScorecard');
+  const dEl = document.getElementById('aiDebateList');
+  const lEl = document.getElementById('aiLessonList');
+  const bdg = document.getElementById('aiBrainBadge');
+  if (!kEl || !dEl || !lEl) return;
+  if (bdg) {
+    bdg.textContent = b.ready ? `Yön WF ${b.wf_bull_auc ?? b.bull_oos_auc ?? '-'} · Enerji ${b.move_oos_auc ?? '-'}` : 'Güvenli Mod';
+    bdg.className = b.ready ? 'green' : 'red';
+  }
+  if (gEl) {
+    const wfVal = b.wf_bull_auc ?? b.bull_oos_auc;
+    const mvVal = b.move_oos_auc;
+    gEl.innerHTML = `
+      <div class="gauge-box">
+        ${svgRadialGauge(wfVal, 0.48, 0.62, '#10b981', wfVal ? Number(wfVal).toFixed(3) : '-')}
+        <div class="gauge-meta"><b>Yön WF AUC</b><small>3Y görülmemiş test<br>70/30: ${b.bull_oos_auc ?? '-'}</small></div>
+      </div>
+      <div class="gauge-box">
+        ${svgRadialGauge(mvVal, 0.50, 0.85, '#38bdf8', mvVal ? Number(mvVal).toFixed(3) : '-')}
+        <div class="gauge-meta"><b>Enerji AUC</b><small>≥%12 hareket tahmini<br>${b.move_base_wr ? '%'+b.move_base_wr+' → %'+b.move_top_wr : 'Opsiyon kalkanı'}</small></div>
+      </div>`;
+  }
+  const retSub = (b.bull_top_ret !== null && b.bull_top_ret !== undefined) ? ` · 10g: ${b.bull_top_ret>=0?'+':''}${b.bull_top_ret}%` : '';
+  kEl.innerHTML = `
+    <div class="kpi"><div class="lbl">Eğitilen Mum</div><div class="val blue">${b.n_samples ? b.n_samples.toLocaleString('tr-TR') : '-'}</div><div class="sub">Test: ${b.n_oos ? b.n_oos.toLocaleString('tr-TR') : '-'}</div></div>
+    <div class="kpi"><div class="lbl">Yüksek Güven WR</div><div class="val green">${b.bull_top_wr ? '%'+b.bull_top_wr : '-'}</div><div class="sub">Baz ${b.bull_base_wr ? '%'+b.bull_base_wr : '-'}${retSub}</div></div>
+  `;
+  if (lcEl) {
+    const lc = b.live_scorecard || {};
+    lcEl.innerHTML = `<div class="live-sc-pill">
+      <span>🧪 <b>Canlı ML Karnesi:</b> ${escHtml(lc.status || 'VERİ BEKLENİYOR')}</span>
+      <span class="blue" style="font-weight:800">${lc.n ? `${lc.n} işlem · %${lc.win_rate}${lc.live_auc ? ' · AUC '+lc.live_auc : ''}` : `SGD: ${b.live_trades_learned || 0}`}</span>
+    </div>`;
+  }
+  renderFactorChart(b.factor_weights || []);
+  const debates = (DATA.council_debates && DATA.council_debates.length) ? DATA.council_debates : (b.recent_debates || []);
+  dEl.innerHTML = debates.slice(0, 4).map(d => {
+    const ok = d.verdict === 'ONAY';
+    return `<div class="row-item" style="display:block;cursor:pointer" onclick="openDetail('${escHtml(d.symbol)}')">
+      <div style="display:flex;justify-content:space-between;align-items:center">
+        <b>${ok ? '✅' : '⛔'} ${escHtml(d.symbol)} <small class="muted">(${escHtml(d.side||'CALL')})</small></b>
+        <span class="${ok?'green':'red'}" style="font-size:11.5px;font-weight:800">${escHtml(d.verdict)} · Güven %${d.confidence||0}${d.ml_prob_pct ? ' · ML %'+Math.round(d.ml_prob_pct) : ''}${d.ml_move_prob_pct ? ' · Enj %'+Math.round(d.ml_move_prob_pct) : ''}${d.option_approved ? ' · ⚡OPS' : ''}</span>
+      </div>
+      ${d.bull_case ? `<div style="font-size:11.2px;color:var(--green);margin-top:2px">🐂 ${escHtml(d.bull_case)}</div>` : ''}
+      ${d.bear_case ? `<div style="font-size:11.2px;color:var(--red);margin-top:2px">🐻 ${escHtml(d.bear_case)}</div>` : ''}
+      ${d.summary_tr ? `<div style="font-size:11px;color:var(--muted);margin-top:2px">👑 ${escHtml(d.summary_tr)}</div>` : ''}
+    </div>`;
+  }).join('') || '<div class="empty" style="padding:10px">İlk aktif taramada Boğa vs Ayı münazaraları burada görünecek.</div>';
+
+  const lessons = (b.lessons || []).slice(-3).reverse();
+  lEl.innerHTML = lessons.length ? `<div style="font-size:11px;color:var(--muted);font-weight:700;margin-top:6px">📚 Son Öğrenilen Dersler</div>` +
+    lessons.map(ls => `<div style="font-size:11px;color:var(--text);padding:3px 0;border-bottom:1px dashed rgba(30,41,59,0.7)">• ${escHtml(ls)}</div>`).join('') : '';
+}
+
 function renderRockets() {
   if (!DATA) return;
   const q = (document.getElementById('searchBox').value || '').trim().toUpperCase();
@@ -496,6 +681,47 @@ function renderKarneAndPortfolio() {
   `;
 
   const closed = p.closed || [];
+  const donutEl = document.getElementById('karneDonut');
+  const barsEl = document.getElementById('karnePnlBars');
+  if (donutEl) {
+    const wins = closed.filter(c => (c.pnl_usd || 0) > 0).length;
+    const losses = closed.filter(c => (c.pnl_usd || 0) <= 0).length;
+    const wr = (st.win_rate !== null && st.win_rate !== undefined) ? Number(st.win_rate) : (closed.length ? wins / closed.length * 100 : 0);
+    const r = 42, circ = 2 * Math.PI * r, d = (circ * Math.max(0, Math.min(100, wr)) / 100).toFixed(1);
+    donutEl.innerHTML = `<div style="background:var(--card2);border-radius:12px;padding:8px;text-align:center;border:1px solid rgba(255,255,255,0.04)">
+      <svg width="108" height="108" viewBox="0 0 108 108">
+        <circle cx="54" cy="54" r="${r}" fill="none" stroke="${closed.length ? '#f43f5e' : '#1e293b'}" stroke-width="11" opacity="${closed.length ? '0.65' : '1'}"/>
+        <circle cx="54" cy="54" r="${r}" fill="none" stroke="#10b981" stroke-width="11" stroke-linecap="round"
+          stroke-dasharray="${d} ${circ.toFixed(1)}" transform="rotate(-90 54 54)"/>
+        <text x="54" y="51" text-anchor="middle" fill="#f8fafc" font-size="16" font-weight="800">${closed.length ? '%'+Math.round(wr) : '-'}</text>
+        <text x="54" y="67" text-anchor="middle" fill="#94a3b8" font-size="9.5" font-weight="700">${wins}W · ${losses}L</text>
+      </svg>
+    </div>`;
+  }
+  if (barsEl) {
+    const rec = closed.slice(0, 15).reverse();
+    if (!rec.length) {
+      barsEl.innerHTML = `<div style="background:var(--card2);border-radius:12px;padding:18px;text-align:center;color:var(--muted);font-size:11.5px;border:1px solid rgba(255,255,255,0.04)">İlk kapanan işlemlerle<br>K/Z sütun grafiği dolacak</div>`;
+    } else {
+      const W = 280, H = 122, midY = 62, maxP = Math.max(5, ...rec.map(c => Math.abs(c.pnl_usd || 0)));
+      const step = (W - 16) / rec.length, bw = Math.max(6, step * 0.66);
+      const bSvg = rec.map((c, i) => {
+        const pv = Number(c.pnl_usd || 0);
+        const bh = Math.max(3, (Math.abs(pv) / maxP) * 44);
+        const x = 8 + i * step + (step - bw) / 2;
+        const y = pv >= 0 ? midY - bh : midY;
+        const col = pv >= 0 ? '#10b981' : '#f43f5e';
+        return `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${bw.toFixed(1)}" height="${bh.toFixed(1)}" rx="2" fill="${col}" opacity="0.9"/>`;
+      }).join('');
+      barsEl.innerHTML = `<div style="background:var(--card2);border-radius:12px;padding:6px 8px;border:1px solid rgba(255,255,255,0.04)">
+        <div style="font-size:10px;color:var(--muted);font-weight:700;margin-bottom:2px">SON ${rec.length} İŞLEM K/Z ($)</div>
+        <svg viewBox="0 0 ${W} ${H}" style="width:100%;height:96px">
+          <line x1="4" y1="${midY}" x2="${W-4}" y2="${midY}" stroke="#475569" stroke-width="1"/>
+          ${bSvg}
+        </svg>
+      </div>`;
+    }
+  }
   document.getElementById('karneClosed').innerHTML = closed.slice(0, 12).map(c =>
     `<div class="row-item"><div><b>${c.short}</b> <small style="color:var(--muted)">(${c.reason})</small></div><div class="${c.pnl_usd>=0?'green':'red'}" style="font-weight:800">${c.pnl_usd>=0?'+':''}$${c.pnl_usd.toFixed(2)} (${c.pnl_pct>=0?'+':''}${c.pnl_pct}%)</div></div>`
   ).join('') || '<div class="empty">Henüz kapanan işlem yok.</div>';
@@ -533,27 +759,37 @@ function renderEquityCurve(curve, initial) {
     return;
   }
   const vals = curve.map(pt => Number(pt[1]));
+  let runPeak = initial;
+  const dds = vals.map(v => { runPeak = Math.max(runPeak, v); return (v / runPeak - 1) * 100; });
+  const minDD = Math.min(-1.5, ...dds);
   const minV = Math.min(...vals, initial) * 0.996;
   const maxV = Math.max(...vals, initial) * 1.004;
   const span = Math.max(1, maxV - minV);
-  const W = 440, H = 125, pad = 10;
-  const pts = vals.map((v, i) => {
-    const x = pad + (i / (vals.length - 1)) * (W - 2 * pad);
-    const y = H - pad - ((v - minV) / span) * (H - 2 * pad);
-    return [x, y];
-  });
+  const W = 440, H = 132, pad = 10, HD = 58;
+  const pts = vals.map((v, i) => [
+    pad + (i / (vals.length - 1)) * (W - 2 * pad),
+    H - pad - ((v - minV) / span) * (H - 2 * pad),
+  ]);
   const lineD = pts.map((p, i) => (i === 0 ? 'M' : 'L') + p[0].toFixed(1) + ',' + p[1].toFixed(1)).join(' ');
   const areaD = `${lineD} L${pts[pts.length-1][0].toFixed(1)},${H-pad} L${pts[0][0].toFixed(1)},${H-pad} Z`;
+  const ddPts = dds.map((dv, i) => [
+    pad + (i / (dds.length - 1)) * (W - 2 * pad),
+    6 + (Math.abs(dv) / Math.abs(minDD)) * (HD - 14),
+  ]);
+  const ddLine = ddPts.map((p, i) => (i === 0 ? 'M' : 'L') + p[0].toFixed(1) + ',' + p[1].toFixed(1)).join(' ');
+  const ddArea = `${ddLine} L${ddPts[ddPts.length-1][0].toFixed(1)},6 L${ddPts[0][0].toFixed(1)},6 Z`;
   const baseY = H - pad - ((initial - minV) / span) * (H - 2 * pad);
+  const peakIdx = vals.indexOf(Math.max(...vals));
+  const peakPt = pts[peakIdx];
   const lastV = vals[vals.length - 1];
   const col = lastV >= initial ? '#10b981' : '#f43f5e';
   const lastPt = pts[pts.length - 1];
   wrap.innerHTML = `
     <div style="font-size:11px;color:var(--muted);margin-bottom:4px;display:flex;justify-content:space-between">
       <span>📈 Sermaye Eğrisi (Başlangıç $${initial})</span>
-      <b style="color:${col}">$${lastV.toFixed(2)}</b>
+      <b style="color:${col}">$${lastV.toFixed(2)} · Zirve $${vals[peakIdx].toFixed(2)}</b>
     </div>
-    <svg viewBox="0 0 ${W} ${H}" style="width:100%;height:125px;background:var(--card2);border-radius:12px;border:1px solid var(--border)">
+    <svg viewBox="0 0 ${W} ${H}" style="width:100%;height:132px;background:var(--card2);border-radius:12px;border:1px solid var(--border)">
       <defs>
         <linearGradient id="eqGrad" x1="0" y1="0" x2="0" y2="1">
           <stop offset="0%" stop-color="${col}" stop-opacity="0.35"/>
@@ -563,7 +799,17 @@ function renderEquityCurve(curve, initial) {
       <line x1="${pad}" y1="${baseY.toFixed(1)}" x2="${W-pad}" y2="${baseY.toFixed(1)}" stroke="#475569" stroke-dasharray="4 4" stroke-width="1"/>
       <path d="${areaD}" fill="url(#eqGrad)"/>
       <path d="${lineD}" fill="none" stroke="${col}" stroke-width="2.3" stroke-linecap="round"/>
-      <circle cx="${lastPt[0].toFixed(1)}" cy="${lastPt[1].toFixed(1)}" r="4.2" fill="${col}" stroke="#fff" stroke-width="1.4"/>
+      <circle cx="${peakPt[0].toFixed(1)}" cy="${peakPt[1].toFixed(1)}" r="3.4" fill="#fbbf24"/>
+      <circle cx="${lastPt[0].toFixed(1)}" cy="${lastPt[1].toFixed(1)}" r="4.4" fill="${col}" stroke="#fff" stroke-width="1.4"/>
+    </svg>
+    <div style="font-size:10.5px;color:var(--muted);margin:6px 0 3px;display:flex;justify-content:space-between">
+      <span>📉 Zirveden Düşüş (Drawdown)</span>
+      <b class="red">En Dip ${Math.min(...dds).toFixed(1)}%</b>
+    </div>
+    <svg viewBox="0 0 ${W} ${HD}" style="width:100%;height:58px;background:var(--card2);border-radius:10px;border:1px solid var(--border)">
+      <line x1="${pad}" y1="6" x2="${W-pad}" y2="6" stroke="#475569" stroke-width="0.9"/>
+      <path d="${ddArea}" fill="rgba(244,63,94,0.28)"/>
+      <path d="${ddLine}" fill="none" stroke="#f43f5e" stroke-width="1.5"/>
     </svg>`;
 }
 
@@ -582,6 +828,37 @@ function openDetail(sym) {
   ACTIVE_STOCK = s;
   document.getElementById('mTitle').textContent = `${s.short} — $${fmt(s.price)} (${s.change>=0?'+':''}${s.change}%)`;
   document.getElementById('mSub').textContent = `${s.sector || 'NASDAQ'} · Skor ${s.score}/100 · ${s.risk_label || ''}`;
+  const ladEl = document.getElementById('mPriceLadder');
+  if (ladEl) {
+    const px = Number(s.price || 0), stp = Number(s.stop_loss || 0), sup = Number(s.support_1 || 0);
+    const brk = Number(s.breakout || 0), t1 = Number(s.tp1 || 0), t2 = Number(s.tp2 || 0);
+    const valsL = [px, stp, sup, brk, t1, t2].filter(v => v > 0);
+    if (valsL.length >= 3 && px > 0) {
+      const lo = Math.min(...valsL) * 0.99, hi = Math.max(...valsL) * 1.01, sp = Math.max(0.01, hi - lo);
+      const mapX = (v) => 22 + ((v - lo) / sp) * 416;
+      const sx = stp > 0 ? mapX(stp) : 22, pxX = mapX(px), t1x = t1 > 0 ? mapX(t1) : 438;
+      const marks = [
+        [stp, '#f43f5e', 'STOP', 16],
+        [sup, '#38bdf8', 'DST', 52],
+        [brk, '#a855f7', 'KRL', 52],
+        [t1, '#10b981', 'TP1', 16],
+        [t2, '#34d399', 'TP2', 52],
+      ].filter(m => m[0] > 0 && Math.abs(m[0] - px) / px > 0.004);
+      const mkSvg = marks.map(([v, c, l, ly]) => {
+        const mx = mapX(v);
+        return `<line x1="${mx.toFixed(1)}" y1="24" x2="${mx.toFixed(1)}" y2="38" stroke="${c}" stroke-width="2"/>
+          <circle cx="${mx.toFixed(1)}" cy="31" r="3.6" fill="${c}"/>
+          <text x="${mx.toFixed(1)}" y="${ly}" text-anchor="middle" fill="${c}" font-size="9.2" font-weight="800">${l} $${fmt(v)}</text>`;
+      }).join('');
+      ladEl.innerHTML = `<div class="ladder-box"><svg viewBox="0 0 460 62" style="width:100%;height:62px">
+        <rect x="22" y="27" width="416" height="8" rx="4" fill="#1e293b"/>
+        ${stp > 0 && stp < px ? `<rect x="${sx.toFixed(1)}" y="27" width="${Math.max(2, pxX - sx).toFixed(1)}" height="8" rx="4" fill="#f43f5e" opacity="0.45"/>` : ''}
+        ${t1 > px ? `<rect x="${pxX.toFixed(1)}" y="27" width="${Math.max(2, t1x - pxX).toFixed(1)}" height="8" rx="4" fill="#10b981" opacity="0.45"/>` : ''}
+        ${mkSvg}
+        <circle cx="${pxX.toFixed(1)}" cy="31" r="6" fill="#f8fafc" stroke="#0f172a" stroke-width="2"/>
+      </svg></div>`;
+    } else { ladEl.innerHTML = ''; }
+  }
   document.getElementById('mLevels').innerHTML = `
     <span>🛑 Stop <b class="red">$${fmt(s.stop_loss)}</b></span>
     <span>⚡ Kırılım <b class="gold">$${fmt(s.breakout)}</b></span>
@@ -596,6 +873,7 @@ function openDetail(sym) {
   document.getElementById('mExtra').innerHTML =
     (s.analyst_target ? `<div>🏦 Wall Street Hedefi: <b class="${(s.analyst_upside_pct||0)>=0?'green':'red'}">$${fmt(s.analyst_target)} (${s.analyst_upside_pct>=0?'+':''}${s.analyst_upside_pct}%)</b>${s.inst_pct ? ' · Kurumsal: %'+s.inst_pct : ''}</div>` : '') +
     (s.options ? `<div>📊 ${escHtml(s.options)}</div>` : '') +
+    (s.council_verdict ? `<div style="margin-top:4px;padding:6px 8px;background:var(--card2);border-radius:9px"><b>👑 AI Konsey:</b> <b class="${s.council_verdict==='ONAY'?'green':'red'}">${escHtml(s.council_verdict)} (%${s.council_confidence||0})</b>${s.ml_prob_pct ? ' · 🧠 ML %'+Math.round(s.ml_prob_pct) : ''}${s.council_bull ? `<div style="font-size:11px;color:var(--green);margin-top:2px">🐂 ${escHtml(s.council_bull)}</div>` : ''}${s.council_bear ? `<div style="font-size:11px;color:var(--red);margin-top:2px">🐻 ${escHtml(s.council_bear)}</div>` : ''}${s.council_summary ? `<div style="font-size:11px;color:var(--muted);margin-top:2px">⚖️ ${escHtml(s.council_summary)}</div>` : ''}</div>` : '') +
     (s.news_verdict ? `<div style="margin-top:4px">📰 Haber Kararı: <b class="${s.news_verdict==='AL'?'green':(s.news_verdict==='UZAK_DUR'?'red':'gold')}">${escHtml(s.news_verdict)}</b>${s.news_reason ? ' — ' + escHtml(s.news_reason) : ''}</div>` : '') +
     (newsItemsHtml ? `<div style="margin-top:4px">${newsItemsHtml}</div>` : (s.latest_news ? `<div>📰 ${escHtml(s.latest_news)}</div>` : '')) +
     (s.summary ? `<div style="margin-top:6px">🧠 ${escHtml(s.summary)}</div>` : '');
