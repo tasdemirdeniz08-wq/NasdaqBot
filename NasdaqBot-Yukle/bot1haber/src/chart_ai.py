@@ -10,10 +10,10 @@ import tempfile
 import requests
 
 
-DEFAULT_GROQ_MODEL = "llama-3.3-70b-versatile"
-DEFAULT_GROQ_FAST_MODEL = "llama-3.1-8b-instant"
-GROQ_FALLBACK_MODELS = ("llama-3.3-70b-versatile", "llama-3.1-8b-instant", "openai/gpt-oss-20b", "qwen/qwen3-32b", "qwen/qwen3.8-27b")
-GROQ_FAST_FALLBACK_MODELS = ("llama-3.1-8b-instant", "llama-3.3-70b-versatile", "openai/gpt-oss-20b", "qwen/qwen3-32b")
+DEFAULT_GROQ_MODEL = "qwen/qwen3.8-27b"
+DEFAULT_GROQ_FAST_MODEL = "openai/gpt-oss-20b"
+GROQ_FALLBACK_MODELS = ("qwen/qwen3.8-27b", "openai/gpt-oss-20b", "openai/gpt-oss-120b", "qwen/qwen3-32b", "llama-3.3-70b-versatile")
+GROQ_FAST_FALLBACK_MODELS = ("openai/gpt-oss-20b", "qwen/qwen3.8-27b", "qwen/qwen3-32b", "openai/gpt-oss-120b")
 _GROQ_AUTH_FAILED = False
 
 
@@ -432,12 +432,26 @@ def _fallback_commentary(setup, regime_label):
     )
 
 
+def _safe_chart_text(text):
+    """DejaVu Sans fontunun çizemediği renkli emoji/non-BMP karakterleri temizler; Türkçe harfleri korur."""
+    if not text:
+        return ""
+    out = []
+    for ch in str(text):
+        cp = ord(ch)
+        if cp <= 0x20FF or (0x2190 <= cp <= 0x21FF) or (0x25A0 <= cp <= 0x25FF) or cp in (0x00B7, 0x2013, 0x2014, 0x2022, 0x2026, 0x2265, 0x2264):
+            out.append(ch)
+    return re.sub(r"\s{2,}", " ", "".join(out)).strip()
+
+
 def render_setup_chart(df, setup, out_path=None):
     """
-    Profesyonel 3 Panelli FinTech Grafik (OPT Pro Signal tarzı):
-    1) Mum Grafiği + EMA20/50 + VWAP + Gerçek Kırılım/Destek + Geleceğe Dönük Risk/Ödül Projeksiyon Kutusu + Çakışmasız Hap Fiyat Etiketleri
-    2) Hacim + 20 Günlük Ortalama Hacim Çizgisi
-    3) RSI (14) + 30/70 Bantları + Alt Haber Karar Şeridi + Gerçek Tarih Ekseni
+    Bloomberg / Obsidian Pro 4-Katmanlı FinTech Grafik (2027 v8):
+    1) Mum + EMA20/50 Trend Bulutu + Keltner Kanalı (EMA20±2*ATR) + VWAP + Gerçek Kırılım/Destek Bantları
+       + R:R Projeksiyon Kutusu + Formasyon Çağrı İşareti + 3-Başlı ML Mini Göstergeleri + Çakışmasız Fiyat Etiketleri
+    2) Akıllı Hacim (1.5x+ patlamalar neon vurgulu) + MA20 + canlı RVOL etiketi
+    3) Çift Momentum Paneli: RSI (14) + MACD Histogram (ikiz eksen)
+    4) Çift Alt Şerit: AI Konsey Münazarası + Haber Karar Bandı (sıfır emoji-kutu hatası)
     """
     if df is None or len(df) < 15 or not setup:
         return None
@@ -449,12 +463,10 @@ def render_setup_chart(df, setup, out_path=None):
         import numpy as np
 
         plot_raw = df.tail(55).copy()
-        date_labels = []
-        for idx_val in plot_raw.index:
-            if hasattr(idx_val, "strftime"):
-                date_labels.append(idx_val.strftime("%d/%m"))
-            else:
-                date_labels.append(str(idx_val)[:10])
+        date_labels = [
+            idx_val.strftime("%d/%m") if hasattr(idx_val, "strftime") else str(idx_val)[:10]
+            for idx_val in plot_raw.index
+        ]
         plot_df = plot_raw.reset_index(drop=True)
         n = len(plot_df)
         xs = np.arange(n)
@@ -472,9 +484,15 @@ def render_setup_chart(df, setup, out_path=None):
             l[-1] = min(l[-1], cur_p)
 
         full_c = df["close"].astype(float)
+        full_h = df["high"].astype(float)
+        full_l = df["low"].astype(float)
         ema20 = full_c.ewm(span=20, adjust=False).mean().tail(n).values
         ema50 = full_c.ewm(span=50, adjust=False).mean().tail(n).values
-        vol_ma20 = df["volume"].astype(float).rolling(20).mean().tail(n).values if "volume" in df else np.zeros(n)
+        tr_s = (full_h - full_l).combine((full_h - full_c.shift(1)).abs(), max).combine((full_l - full_c.shift(1)).abs(), max)
+        atr14_arr = tr_s.rolling(14, min_periods=5).mean().bfill().tail(n).values
+        kc_up = ema20 + 2.0 * atr14_arr
+        kc_dn = ema20 - 2.0 * atr14_arr
+        vol_ma20 = df["volume"].astype(float).rolling(20, min_periods=5).mean().bfill().tail(n).values if "volume" in df else np.zeros(n)
 
         delta = full_c.diff()
         gain = delta.clip(lower=0).rolling(14).mean()
@@ -482,28 +500,37 @@ def render_setup_chart(df, setup, out_path=None):
         rs = gain / loss.replace(0, np.nan)
         rsi_vals = (100 - (100 / (1 + rs))).fillna(50).tail(n).values
 
+        ema12_s = full_c.ewm(span=12, adjust=False).mean()
+        ema26_s = full_c.ewm(span=26, adjust=False).mean()
+        macd_line = ema12_s - ema26_s
+        macd_sig = macd_line.ewm(span=9, adjust=False).mean()
+        macd_hist = (macd_line - macd_sig).fillna(0.0).tail(n).values
+
         # Profesyonel Koyu Obsidian Tema
-        bg = "#080c14"
-        panel_bg = "#0f1623"
+        bg = "#070b13"
+        panel_bg = "#0e1523"
         grid_c = "#1e293b"
-        txt_c = "#f1f5f9"
+        txt_c = "#f8fafc"
         muted_c = "#94a3b8"
         green = "#10b981"
         red = "#f43f5e"
+        gold = "#fbbf24"
+        cyan = "#38bdf8"
+        purple = "#a855f7"
 
         fig, (ax1, ax2, ax3) = plt.subplots(
-            3, 1, figsize=(12.2, 8.1),
-            gridspec_kw={"height_ratios": [4.1, 1.0, 1.1], "hspace": 0.08},
+            3, 1, figsize=(13.2, 9.2),
+            gridspec_kw={"height_ratios": [4.4, 1.0, 1.25], "hspace": 0.08},
             sharex=True,
         )
         fig.patch.set_facecolor(bg)
         for ax in (ax1, ax2, ax3):
             ax.set_facecolor(panel_bg)
-            ax.grid(color=grid_c, linestyle="--", linewidth=0.55, alpha=0.65)
-            ax.tick_params(colors=muted_c, labelsize=8.5)
+            ax.grid(color=grid_c, linestyle="--", linewidth=0.55, alpha=0.60)
+            ax.tick_params(colors=muted_c, labelsize=8.4)
             for sp in ax.spines.values():
                 sp.set_color(grid_c)
-                sp.set_linewidth(0.8)
+                sp.set_linewidth(0.85)
 
         stop_p = float(setup.get("stop_loss") or 0)
         tp1_p = float(setup.get("tp1") or 0)
@@ -515,83 +542,109 @@ def render_setup_chart(df, setup, out_path=None):
         def _fmt_y(val):
             return f"${val:.2f}" if val >= 10 else f"${val:.3f}"
 
-        # 1) Gerçek Kırılım (R1) ve Destek (S1) Bölgeleri — yalnızca son 25 mumda çizilir
+        # 1) Keltner Volatilite Kanalı + EMA20/50 Trend Bulutu
+        ax1.fill_between(xs, ema20, ema50, where=(ema20 >= ema50), interpolate=True, color=green, alpha=0.10, zorder=1)
+        ax1.fill_between(xs, ema20, ema50, where=(ema20 < ema50), interpolate=True, color=red, alpha=0.10, zorder=1)
+        ax1.plot(xs, kc_up, color="#64748b", linestyle=":", linewidth=0.85, alpha=0.45, zorder=1)
+        ax1.plot(xs, kc_dn, color="#64748b", linestyle=":", linewidth=0.85, alpha=0.45, zorder=1)
+
+        # 2) Gerçek Kırılım (R1) ve Talep/Destek (S1) Bantları (son 25 mum)
         z_x0 = max(0, n - 25)
         if brk_p > 0:
-            brk_c = "#10b981" if cur_p >= brk_p else "#a855f7"
-            ax1.plot([z_x0, n - 0.4], [brk_p, brk_p], color=brk_c, linestyle="--", linewidth=1.25, alpha=0.85, zorder=4)
-            # Kırılım seviyesine yakın son zirve mumunu küçük işaretle vurgula
+            brk_c = green if cur_p >= brk_p else purple
+            band_h = max(brk_p * 0.004, atr14_arr[-1] * 0.14)
+            ax1.add_patch(patches.Rectangle((z_x0, brk_p - band_h), (n - 0.35) - z_x0, band_h * 2.0,
+                                            facecolor=brk_c, edgecolor="none", alpha=0.10, zorder=2))
+            ax1.plot([z_x0, n - 0.4], [brk_p, brk_p], color=brk_c, linestyle="--", linewidth=1.25, alpha=0.88, zorder=4)
             touch_idxs = [i for i in range(z_x0, n) if h[i] >= brk_p * 0.988]
             if touch_idxs:
-                ax1.scatter([touch_idxs[0]], [h[touch_idxs[0]]], color=brk_c, s=26, marker="v", zorder=6)
+                ax1.scatter([touch_idxs[0]], [h[touch_idxs[0]]], color=brk_c, s=30, marker="v", zorder=6)
         if sup_p > 0 and sup_p < cur_p:
-            ax1.plot([z_x0, n - 0.4], [sup_p, sup_p], color="#38bdf8", linestyle=":", linewidth=1.15, alpha=0.8, zorder=4)
+            band_s = max(sup_p * 0.004, atr14_arr[-1] * 0.14)
+            ax1.add_patch(patches.Rectangle((z_x0, sup_p - band_s), (n - 0.35) - z_x0, band_s * 2.0,
+                                            facecolor=cyan, edgecolor="none", alpha=0.09, zorder=2))
+            ax1.plot([z_x0, n - 0.4], [sup_p, sup_p], color=cyan, linestyle=":", linewidth=1.15, alpha=0.82, zorder=4)
 
-        # 2) TradingView Tarzı Geleceğe Dönük Risk/Ödül Projeksiyon Kutusu (mevcut mumun hemen sağında)
+        # 3) TradingView-Pro Risk/Ödül Projeksiyon Kutusu
         box_x0 = n - 0.35
-        box_x1 = n + 5.2
+        box_x1 = n + 5.6
         box_mid = (box_x0 + box_x1) / 2.0
         if tp1_p > cur_p:
             ax1.add_patch(patches.Rectangle((box_x0, cur_p), box_x1 - box_x0, tp1_p - cur_p,
-                                            facecolor="#10b981", edgecolor="#10b981", linewidth=0.7, alpha=0.18, zorder=2))
+                                            facecolor=green, edgecolor=green, linewidth=0.75, alpha=0.18, zorder=2))
             tp1_pct = (tp1_p / cur_p - 1.0) * 100.0
-            rr = (tp1_p - cur_p) / max(cur_p - stop_p, 1e-6) if 0 < stop_p < cur_p else 1.5
-            ax1.text(box_mid, (cur_p + tp1_p) / 2.0, f"HEDEF +{tp1_pct:.1f}%\n(R:R 1:{rr:.1f})",
+            rr = (tp1_p - cur_p) / max(cur_p - stop_p, 1e-6) if 0 < stop_p < cur_p else 1.6
+            ax1.text(box_mid, (cur_p + tp1_p) / 2.0, f"HEDEF +{tp1_pct:.1f}%\nR:R 1:{rr:.1f}",
                      color="#6ee7b7", fontsize=8.0, fontweight="bold", ha="center", va="center",
-                     bbox=dict(boxstyle="round,pad=0.22", facecolor="#064e3b", edgecolor="none", alpha=0.65), zorder=7)
+                     bbox=dict(boxstyle="round,pad=0.25", facecolor="#064e3b", edgecolor="#10b981", linewidth=0.6, alpha=0.78), zorder=7)
         if tp2_p > tp1_p > cur_p:
             ax1.add_patch(patches.Rectangle((box_x0, tp1_p), box_x1 - box_x0, tp2_p - tp1_p,
-                                            facecolor="#34d399", edgecolor="#059669", linewidth=0.5, alpha=0.08, zorder=1))
+                                            facecolor="#34d399", edgecolor="#059669", linewidth=0.55, alpha=0.09, zorder=1))
         if 0 < stop_p < cur_p:
             ax1.add_patch(patches.Rectangle((box_x0, stop_p), box_x1 - box_x0, cur_p - stop_p,
-                                            facecolor="#f43f5e", edgecolor="#f43f5e", linewidth=0.7, alpha=0.20, zorder=2))
+                                            facecolor=red, edgecolor=red, linewidth=0.75, alpha=0.20, zorder=2))
             st_pct = (1.0 - stop_p / cur_p) * 100.0
             ax1.text(box_mid, (cur_p + stop_p) / 2.0, f"RİSK -{st_pct:.1f}%",
                      color="#fda4af", fontsize=8.0, fontweight="bold", ha="center", va="center",
-                     bbox=dict(boxstyle="round,pad=0.20", facecolor="#4c0519", edgecolor="none", alpha=0.70), zorder=7)
+                     bbox=dict(boxstyle="round,pad=0.22", facecolor="#4c0519", edgecolor="#f43f5e", linewidth=0.6, alpha=0.80), zorder=7)
 
-        # Mumlar
-        width = 0.62
+        # Mumlar (crisp wick + body)
+        width = 0.64
         for i in range(n):
             col = green if c[i] >= o[i] else red
-            ax1.plot([xs[i], xs[i]], [l[i], h[i]], color=col, linewidth=1.15, zorder=3)
+            ax1.plot([xs[i], xs[i]], [l[i], h[i]], color=col, linewidth=1.2, zorder=3)
             body_low = min(o[i], c[i])
-            body_h = max(abs(c[i] - o[i]), (h[i] - l[i]) * 0.04, 1e-5)
+            body_h = max(abs(c[i] - o[i]), (h[i] - l[i]) * 0.045, 1e-5)
             ax1.add_patch(patches.Rectangle((xs[i] - width / 2, body_low), width, body_h,
-                                            facecolor=col, edgecolor=col, zorder=4))
+                                            facecolor=col, edgecolor=col, linewidth=0.4, zorder=4))
 
         # EMA20 / EMA50 + VWAP
-        ax1.plot(xs, ema20, color="#fbbf24", linewidth=1.45, label="EMA 20", zorder=5)
-        ax1.plot(xs, ema50, color="#38bdf8", linewidth=1.45, label="EMA 50", zorder=5)
+        ax1.plot(xs, ema20, color=gold, linewidth=1.55, label="EMA 20", zorder=5)
+        ax1.plot(xs, ema50, color=cyan, linewidth=1.55, label="EMA 50", zorder=5)
         if vwap_p > 0:
-            ax1.plot([z_x0, n + 5.2], [vwap_p, vwap_p], color="#c084fc", linestyle=":", linewidth=1.35, alpha=0.9,
+            ax1.plot([z_x0, n + 5.6], [vwap_p, vwap_p], color="#c084fc", linestyle=":", linewidth=1.35, alpha=0.92,
                      label=f"VWAP {_fmt_y(vwap_p)}", zorder=5)
 
-        # Y-ekseni sınırlarını gerçek fiyat + hedef/stop bandına göre ayarla
+        # Son mum formasyon çağrısı
+        pats_clean = [_safe_chart_text(p) for p in (setup.get("candle_patterns") or []) if _safe_chart_text(p)]
+        if pats_clean and n > 3:
+            pat_lbl = pats_clean[0][:22]
+            is_warn = ("Fitil" in pat_lbl or "Uzamış" in pat_lbl)
+            p_col = "#fbbf24" if is_warn else "#34d399"
+            y_anchor = h[-1] if is_warn else l[-1]
+            y_off = 18 if is_warn else -22
+            ax1.annotate(
+                pat_lbl, xy=(xs[-1], y_anchor), xytext=(-26, y_off), textcoords="offset points",
+                fontsize=7.6, fontweight="bold", color="#0f172a", ha="center",
+                bbox=dict(boxstyle="round,pad=0.22", facecolor=p_col, edgecolor="none", alpha=0.92),
+                arrowprops=dict(arrowstyle="->", color=p_col, lw=1.1), zorder=9,
+            )
+
+        # Y-ekseni sınırları
         y_vals = [float(np.min(l)), float(np.max(h)), cur_p]
         for lv_p in (stop_p, tp1_p, tp2_p, brk_p, sup_p):
             if lv_p > 0:
                 y_vals.append(lv_p)
-        y_lo = min(y_vals) * 0.985
-        y_hi = max(y_vals) * 1.022
+        y_lo = min(y_vals) * 0.982
+        y_hi = max(y_vals) * 1.028
         if y_hi <= y_lo:
             y_hi = y_lo * 1.05
         ax1.set_ylim(y_lo, y_hi)
 
-        # 3) Çakışmasız Sağ Kenar Fiyat Etiketleri (Yüzde Mesafeli + Yönlendirici Çizgili)
+        # 4) Çakışmasız Sağ Kenar Fiyat Etiketleri
         pills = []
         if tp2_p > cur_p:
             p2 = (tp2_p / cur_p - 1.0) * 100.0
             pills.append((tp2_p, f"TP2 {_fmt_y(tp2_p)} (+%{p2:.1f})", "#059669", "#ffffff", ":"))
         if tp1_p > cur_p:
             p1 = (tp1_p / cur_p - 1.0) * 100.0
-            pills.append((tp1_p, f"TP1 {_fmt_y(tp1_p)} (+%{p1:.1f})", "#10b981", "#042f2e", "--"))
+            pills.append((tp1_p, f"TP1 {_fmt_y(tp1_p)} (+%{p1:.1f})", green, "#042f2e", "--"))
         if brk_p > 0:
             b_dist = (brk_p / cur_p - 1.0) * 100.0 if cur_p > 0 else 0.0
             if cur_p >= brk_p:
                 pills.append((brk_p, f"KIRILDI {_fmt_y(brk_p)}", "#0d9488", "#ffffff", "--"))
             else:
-                pills.append((brk_p, f"KIRILIM {_fmt_y(brk_p)} (+%{b_dist:.1f})", "#a855f7", "#ffffff", "--"))
+                pills.append((brk_p, f"KIRILIM {_fmt_y(brk_p)} (+%{b_dist:.1f})", purple, "#ffffff", "--"))
         pills.append((cur_p, f"ANLIK {_fmt_y(cur_p)}", "#f8fafc", "#0f172a", "-"))
         if vwap_p > 0 and abs(vwap_p - cur_p) / max(cur_p, 1e-6) > 0.012:
             pills.append((vwap_p, f"VWAP {_fmt_y(vwap_p)}", "#9333ea", "#ffffff", ":"))
@@ -600,9 +653,8 @@ def render_setup_chart(df, setup, out_path=None):
             pills.append((sup_p, f"DESTEK {_fmt_y(sup_p)} ({s_dist:+.1f}%)", "#0284c7", "#ffffff", ":"))
         if stop_p > 0:
             r_pct = (stop_p / cur_p - 1.0) * 100.0
-            pills.append((stop_p, f"STOP {_fmt_y(stop_p)} ({r_pct:+.1f}%)", "#f43f5e", "#ffffff", "--"))
+            pills.append((stop_p, f"STOP {_fmt_y(stop_p)} ({r_pct:+.1f}%)", red, "#ffffff", "--"))
 
-        # Yatay çizgi sadece projeksiyon kutusu boyunca + çakışmaları dikeyde aç (min_gap)
         pills.sort(key=lambda x: x[0])
         min_gap = (y_hi - y_lo) * 0.068
         y_texts = [p[0] for p in pills]
@@ -618,69 +670,147 @@ def render_setup_chart(df, setup, out_path=None):
 
         for (y_val, label, bg_c, fg_c, ls), y_txt in zip(pills, y_texts):
             ax1.plot([box_x0, box_x1], [y_val, y_val], color=bg_c, linestyle=ls, linewidth=1.05, alpha=0.85, zorder=5)
-            ax1.plot([box_x1, n + 5.75], [y_val, y_txt], color=bg_c, linestyle="-", linewidth=0.9, alpha=0.75, zorder=5)
+            ax1.plot([box_x1, n + 6.15], [y_val, y_txt], color=bg_c, linestyle="-", linewidth=0.9, alpha=0.75, zorder=5)
             ax1.text(
-                n + 5.85, y_txt, f" {label} ",
+                n + 6.25, y_txt, f" {label} ",
                 color=fg_c, fontsize=7.6, fontweight="bold", va="center", ha="left",
                 bbox=dict(boxstyle="round,pad=0.22", facecolor=bg_c, edgecolor="none", alpha=0.96),
                 zorder=8,
             )
 
-        # Üst Başlık & Sağ Üst Skor/Risk/PEAD Kartı
+        # 5) 3-Başlı ML Mini Çubuk Göstergeleri (mum yoğunluğuna göre boş köşeye otomatik yerleşir)
+        ml_dir = setup.get("ml_prob_pct")
+        ml_mv = setup.get("ml_move_prob_pct")
+        if ml_dir is not None or ml_mv is not None:
+            left_n = max(1, min(14, n // 4))
+            left_mid = float(np.mean(c[:left_n]))
+            y_mid_ax = 0.5 * (y_lo + y_hi)
+            gx, gw, gh = 0.012, 0.215, 0.145
+            gy = 0.045 if left_mid >= y_mid_ax else 0.725
+            ax1.add_patch(patches.FancyBboxPatch(
+                (gx, gy), gw, gh, boxstyle="round,pad=0.008,rounding_size=0.012",
+                transform=ax1.transAxes, facecolor="#0b1220", edgecolor="#334155", linewidth=0.9, alpha=0.88, zorder=10,
+            ))
+            rows_ml = []
+            if ml_dir is not None:
+                v_d = max(0.0, min(100.0, float(ml_dir)))
+                rows_ml.append(("ML YÖN", v_d, green if v_d >= 54 else (gold if v_d >= 48 else red)))
+            if ml_mv is not None:
+                v_m = max(0.0, min(100.0, float(ml_mv)))
+                rows_ml.append(("ENERJİ", v_m, cyan if v_m >= 50 else "#64748b"))
+            for r_i, (r_lbl, r_val, r_col) in enumerate(rows_ml):
+                ry = gy + gh - 0.045 - r_i * 0.062
+                ax1.text(gx + 0.012, ry, f"{r_lbl}", transform=ax1.transAxes, color="#cbd5e1", fontsize=7.0, fontweight="bold", va="center", zorder=11)
+                ax1.text(gx + gw - 0.010, ry, f"%{r_val:.0f}", transform=ax1.transAxes, color=r_col, fontsize=7.3, fontweight="bold", va="center", ha="right", zorder=11)
+                bx, bw, bh = gx + 0.072, gw - 0.118, 0.022
+                ax1.add_patch(patches.Rectangle((bx, ry - bh / 2), bw, bh, transform=ax1.transAxes, facecolor="#1e293b", edgecolor="none", zorder=11))
+                ax1.add_patch(patches.Rectangle((bx, ry - bh / 2), bw * (r_val / 100.0), bh, transform=ax1.transAxes, facecolor=r_col, edgecolor="none", zorder=12))
+
+        # Üst Başlık & Sağ Üst Skor/Konsey/Risk Kartı
         chg = float(setup.get("change", 0))
         chg_c = green if chg >= 0 else red
-        chg_s = f"{chg:+.2f}%"
         sc = int(setup.get("score", 0))
         sc_bg = "#065f46" if sc >= 75 else ("#92400e" if sc >= 55 else "#881337")
 
-        fig.text(0.06, 0.956, f"{setup['short']}", color=txt_c, fontsize=16, fontweight="bold")
-        pead_tag = " · PEAD Bilanço" if setup.get("pead_breakout") else ""
-        fig.text(0.155, 0.958, f"NASDAQ · {setup.get('sector', 'Hisse')}{pead_tag}", color=muted_c, fontsize=10)
-        fig.text(0.06, 0.925, f"{_fmt_y(cur_p)}  ({chg_s})   |   ATR: %{setup.get('atr_pct', '-')}   |   Hacim: {setup.get('vol_ratio', '-')}x   |   RS(NDX): {setup.get('rs_vs_ndx', 0):+.1f}%",
-                 color=chg_c, fontsize=9.3, fontweight="bold")
-
-        hz = setup.get("horizons") or {}
-        hz_txt = ""
-        if hz:
-            hz_txt = f"\nG:{hz.get('gunluk',{}).get('score','-')} · 2-3G:{hz.get('swing_2_3',{}).get('score','-')} · H:{hz.get('haftalik',{}).get('score','-')}"
-        risk_clean = str(setup.get("risk_label", "")).replace("🟢 ", "").replace("🟡 ", "").replace("🔴 ", "").strip()
-        badge_head = f"SKOR {sc}/100  |  {risk_clean}" if risk_clean else f"SKOR {sc}/100"
-        badge_txt = f"{badge_head}{hz_txt}"
+        chips = [str(setup.get("sector", "NASDAQ"))]
+        if setup.get("pead_breakout"):
+            chips.append("PEAD Bilanço")
+        if setup.get("orb_breakout"):
+            chips.append("ORB Kırılım")
+        if setup.get("rs_leader"):
+            chips.append("RS Lider")
+        fig.text(0.058, 0.958, f"{setup['short']}", color=txt_c, fontsize=18, fontweight="bold")
+        fig.text(0.145, 0.960, " · ".join(chips[:4]), color=muted_c, fontsize=9.8, fontweight="bold")
         fig.text(
-            0.945, 0.942, badge_txt, color="#ffffff", fontsize=8.6, fontweight="bold", ha="right", va="center",
-            bbox=dict(boxstyle="round,pad=0.42", facecolor=sc_bg, edgecolor="#334155", linewidth=1.0),
+            0.058, 0.927,
+            f"{_fmt_y(cur_p)}  ({chg:+.2f}%)   |   ATR: %{setup.get('atr_pct', '-')}   |   RVOL: {setup.get('vol_ratio', '-')}x   |   RS(NDX): {float(setup.get('rs_vs_ndx') or 0):+.1f}%",
+            color=chg_c, fontsize=9.4, fontweight="bold",
         )
 
-        ax1.set_xlim(-1, n + 14.8)
-        ax1.set_ylabel("Fiyat ($)", color=muted_c, fontsize=8.5)
-        ax1.legend(loc="upper left", facecolor=panel_bg, edgecolor=grid_c, labelcolor=txt_c, fontsize=8.1, framealpha=0.9)
+        hz = setup.get("horizons") or {}
+        hz_txt = f"\nG:{hz.get('gunluk',{}).get('score','-')} · 2-3G:{hz.get('swing_2_3',{}).get('score','-')} · H:{hz.get('haftalik',{}).get('score','-')}" if hz else ""
+        cv = str(setup.get("council_verdict") or "").upper()
+        cc = setup.get("council_confidence")
+        cv_txt = f"  |  KONSEY: {cv} %{cc}" if cv else ""
+        risk_clean = _safe_chart_text(setup.get("risk_label", "")).strip()
+        badge_head = f"SKOR {sc}/100{cv_txt}" + (f"  |  {risk_clean}" if risk_clean else "")
+        fig.text(
+            0.948, 0.943, f"{badge_head}{hz_txt}", color="#ffffff", fontsize=8.4, fontweight="bold", ha="right", va="center",
+            bbox=dict(boxstyle="round,pad=0.45", facecolor=sc_bg, edgecolor="#334155", linewidth=1.0),
+        )
 
-        # Panel 2: Hacim + 20G Ortalama
-        vol_cols = [green if c[i] >= o[i] else red for i in range(n)]
-        ax2.bar(xs, v, color=vol_cols, width=0.65, alpha=0.72, zorder=2)
+        ax1.set_xlim(-1, n + 15.6)
+        ax1.set_ylabel("Fiyat ($)", color=muted_c, fontsize=8.5)
+        ax1.legend(loc="upper left", facecolor="#0b1220", edgecolor=grid_c, labelcolor=txt_c, fontsize=8.0, framealpha=0.9, ncol=3)
+
+        # Panel 2: Akıllı Hacim (1.5x+ patlama neon vurgulu) + MA20
+        vol_cols, vol_alphas = [], []
+        for i in range(n):
+            is_up = c[i] >= o[i]
+            is_surge = (vol_ma20[i] > 0 and v[i] >= 1.5 * vol_ma20[i])
+            vol_cols.append("#34d399" if (is_up and is_surge) else ("#fb7185" if (not is_up and is_surge) else (green if is_up else red)))
+            vol_alphas.append(0.95 if is_surge else 0.44)
+        for i in range(n):
+            ax2.bar(xs[i], v[i], color=vol_cols[i], width=0.66, alpha=vol_alphas[i], zorder=2)
         if np.any(vol_ma20 > 0):
-            ax2.plot(xs, vol_ma20, color="#fbbf24", linewidth=1.1, alpha=0.9, zorder=3)
+            ax2.plot(xs, vol_ma20, color=gold, linewidth=1.25, alpha=0.92, zorder=3, label="Hacim MA20")
+        ax2.text(0.99, 0.84, f"RVOL {setup.get('vol_ratio', '-')}x", transform=ax2.transAxes,
+                 color=gold, fontsize=7.6, fontweight="bold", ha="right", va="top",
+                 bbox=dict(boxstyle="round,pad=0.20", facecolor="#0b1220", edgecolor="#334155", alpha=0.85))
         ax2.set_ylabel("Hacim", color=muted_c, fontsize=8.2)
 
-        # Panel 3: RSI (14) + Gerçek Tarihler
-        ax3.plot(xs, rsi_vals, color="#38bdf8", linewidth=1.4, zorder=3)
-        ax3.axhline(70, color="#f43f5e", linestyle=":", linewidth=0.9, alpha=0.75)
-        ax3.axhline(30, color="#10b981", linestyle=":", linewidth=0.9, alpha=0.75)
-        ax3.fill_between(xs, rsi_vals, 70, where=(rsi_vals >= 70), color="#f43f5e", alpha=0.18)
-        ax3.fill_between(xs, rsi_vals, 30, where=(rsi_vals <= 30), color="#10b981", alpha=0.18)
+        # Panel 3: Çift Momentum (RSI14 + MACD Histogram ikiz eksen — koyu obsidian arka plan korunur)
+        ax3b = ax3.twinx()
+        ax3b.set_facecolor(panel_bg)
+        for sp in ax3b.spines.values():
+            sp.set_color(grid_c)
+            sp.set_linewidth(0.85)
+        mh_cols = [green if val >= 0 else red for val in macd_hist]
+        ax3b.bar(xs, macd_hist, color=mh_cols, width=0.58, alpha=0.28, zorder=1)
+        ax3b.axhline(0, color="#475569", linewidth=0.7, alpha=0.5)
+        m_lim = max(float(np.max(np.abs(macd_hist))) * 1.45, 0.01)
+        ax3b.set_ylim(-m_lim, m_lim)
+        ax3b.tick_params(colors="#64748b", labelsize=7.2)
+        ax3b.spines["right"].set_color(grid_c)
+        ax3b.spines["top"].set_color(grid_c)
+        ax3b.set_ylabel("MACD Hist", color="#64748b", fontsize=7.6)
+
+        ax3.plot(xs, rsi_vals, color=cyan, linewidth=1.55, zorder=4)
+        ax3.axhline(70, color=red, linestyle=":", linewidth=0.9, alpha=0.75, zorder=2)
+        ax3.axhline(30, color=green, linestyle=":", linewidth=0.9, alpha=0.75, zorder=2)
+        ax3.fill_between(xs, rsi_vals, 70, where=(rsi_vals >= 70), color=red, alpha=0.18, zorder=2)
+        ax3.fill_between(xs, rsi_vals, 30, where=(rsi_vals <= 30), color=green, alpha=0.18, zorder=2)
         ax3.set_ylim(10, 90)
         ax3.set_ylabel(f"RSI ({rsi_vals[-1]:.0f})", color=muted_c, fontsize=8.2)
+        ax3.set_zorder(ax3b.get_zorder() + 1)
+        ax3.patch.set_visible(False)
 
-        tick_step = max(1, n // 7)
+        tick_step = max(1, n // 8)
         tick_idxs = list(range(0, n, tick_step))
         if (n - 1) not in tick_idxs:
             tick_idxs.append(n - 1)
         ax3.set_xticks(tick_idxs)
         ax3.set_xticklabels([date_labels[idx_t] for idx_t in tick_idxs], color=muted_c, fontsize=8.0)
 
-        # Alt Haber Karar Şeridi + Filigran
+        # Çift Alt Şerit: Row 1 Konsey Münazarası, Row 2 Haber Kararı + Filigran
+        c_bull = _safe_chart_text(setup.get("council_bull") or "")[:68]
+        c_bear = _safe_chart_text(setup.get("council_bear") or "")[:68]
+        if cv or c_bull or c_bear:
+            cv_bg = "#052e2b" if cv == "ONAY" else "#3b0a18"
+            cv_fg = "#6ee7b7" if cv == "ONAY" else "#fda4af"
+            parts_c = [f"KONSEY {cv or 'INFO'}"]
+            if c_bull:
+                parts_c.append(f"Boğa: {c_bull}")
+            if c_bear:
+                parts_c.append(f"Ayı: {c_bear}")
+            fig.text(
+                0.058, 0.050, "  " + "  |  ".join(parts_c) + "  ",
+                color=cv_fg, fontsize=7.6, fontweight="bold", va="center",
+                bbox=dict(boxstyle="round,pad=0.25", facecolor=cv_bg, edgecolor="#334155", linewidth=0.75),
+            )
+
         nv = str(setup.get("news_verdict") or "").upper()
-        n_txt = setup.get("news_reason") or setup.get("latest_news") or "Son 72 saatte öne çıkan haber yok"
+        n_txt = _safe_chart_text(setup.get("news_reason") or setup.get("latest_news") or "Son 72 saatte öne çıkan haber yok")
         if nv == "AL":
             nb_bg, nb_fg, nb_lbl = "#064e3b", "#6ee7b7", "HABER: AL"
         elif nv == "UZAK_DUR" or setup.get("news_veto"):
@@ -688,20 +818,173 @@ def render_setup_chart(df, setup, out_path=None):
         else:
             nb_bg, nb_fg, nb_lbl = "#1e293b", "#cbd5e1", f"HABER: {nv or 'NÖTR'}"
         fig.text(
-            0.06, 0.024, f"  {nb_lbl}  |  {str(n_txt)[:92]}",
-            color=nb_fg, fontsize=8.1, fontweight="bold", va="center",
-            bbox=dict(boxstyle="round,pad=0.30", facecolor=nb_bg, edgecolor="#334155", linewidth=0.8),
+            0.058, 0.020, f"  {nb_lbl}  |  {n_txt[:96]}  ",
+            color=nb_fg, fontsize=7.9, fontweight="bold", va="center",
+            bbox=dict(boxstyle="round,pad=0.26", facecolor=nb_bg, edgecolor="#334155", linewidth=0.8),
         )
-        fig.text(0.945, 0.024, "NasdaqBot Pro · Yatırım tavsiyesi değildir", color="#475569", fontsize=7.6, ha="right", va="center")
+        fig.text(0.948, 0.020, "NasdaqBot 2027 v8 Pro · Yatırım tavsiyesi değildir", color="#64748b", fontsize=7.6, ha="right", va="center")
 
-        plt.subplots_adjust(left=0.065, right=0.95, top=0.895, bottom=0.09)
+        plt.subplots_adjust(left=0.058, right=0.946, top=0.896, bottom=0.105)
         if not out_path:
             fd, out_path = tempfile.mkstemp(prefix=f"chart_{setup['short']}_", suffix=".png")
             os.close(fd)
-        fig.savefig(out_path, dpi=150, facecolor=bg)
+        fig.savefig(out_path, dpi=160, facecolor=bg)
         plt.close(fig)
         return out_path
     except Exception as e:
         print(f"Chart render error: {e}")
         return None
+
+
+def render_portfolio_chart(dash, out_path=None):
+    """
+    Portföy Performans Paneli (PNG — Telegram /karne için):
+    - Üst: 6 KPI kartı (Net Varlık, Getiri %, Kazanma Oranı, PF, Maks. Düşüş, Komisyon)
+    - Orta: Sermaye Eğrisi (gradient dolgu + zirve yıldızı + başlangıç çizgisi)
+    - Alt Sol: Underwater Drawdown % eğrisi | Alt Sağ: Son 12 kapanan işlem K/Z ($) sütun grafiği
+    """
+    if not isinstance(dash, dict):
+        return None
+    curve = dash.get("equity_curve") or []
+    if len(curve) < 2:
+        return None
+    try:
+        import matplotlib
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+        import matplotlib.gridspec as gridspec
+        import numpy as np
+        from datetime import datetime
+
+        vals = np.array([float(pt[1]) for pt in curve], dtype=np.float64)
+        xs = np.arange(len(vals))
+        labels = []
+        for pt in curve:
+            try:
+                labels.append(datetime.fromtimestamp(float(pt[0])).strftime("%d/%m"))
+            except Exception:
+                labels.append(str(pt[0])[:5])
+        initial = float(dash.get("initial") or vals[0] or 1000.0)
+        peaks = np.maximum.accumulate(np.maximum(vals, initial))
+        dd_pct = (vals / np.maximum(peaks, 1e-6) - 1.0) * 100.0
+        st = dash.get("stats") or {}
+        ret_pct = float(dash.get("return_pct") or ((vals[-1] / initial - 1.0) * 100.0))
+
+        bg = "#070b13"
+        panel_bg = "#0e1523"
+        grid_c = "#1e293b"
+        txt_c = "#f8fafc"
+        muted_c = "#94a3b8"
+        green = "#10b981"
+        red = "#f43f5e"
+        cyan = "#38bdf8"
+        gold = "#fbbf24"
+        eq_col = green if vals[-1] >= initial else red
+
+        fig = plt.figure(figsize=(12.6, 7.6), facecolor=bg)
+        gs = gridspec.GridSpec(2, 2, height_ratios=[2.35, 1.35], width_ratios=[1.0, 1.0], hspace=0.30, wspace=0.18)
+        ax_eq = fig.add_subplot(gs[0, :])
+        ax_dd = fig.add_subplot(gs[1, 0])
+        ax_pn = fig.add_subplot(gs[1, 1])
+
+        for ax in (ax_eq, ax_dd, ax_pn):
+            ax.set_facecolor(panel_bg)
+            ax.grid(color=grid_c, linestyle="--", linewidth=0.55, alpha=0.60)
+            ax.tick_params(colors=muted_c, labelsize=8.1)
+            for sp in ax.spines.values():
+                sp.set_color(grid_c)
+                sp.set_linewidth(0.85)
+
+        # Header & 6 KPI Pills
+        fig.text(0.055, 0.946, "NASDAQBOT 2027 v8 — PERFORMANS & RİSK KARNESİ", color=txt_c, fontsize=14.5, fontweight="bold")
+        fig.text(0.945, 0.946, f"Başlangıç: ${initial:.0f}  ·  Açık: {len(dash.get('positions') or [])}  ·  Kapanan: {st.get('closed_count', 0)}",
+                 color=muted_c, fontsize=9.0, ha="right", fontweight="bold")
+
+        kpis = [
+            ("NET VARLIK", f"${float(dash.get('equity') or vals[-1]):.2f}", eq_col),
+            ("TOPLAM GETİRİ", f"{ret_pct:+.2f}%", eq_col),
+            ("KAZANMA ORANI", f"%{st['win_rate']}" if st.get("win_rate") is not None else "-", cyan),
+            ("PROFIT FACTOR", f"{st['profit_factor']}" if st.get("profit_factor") is not None else "-", gold),
+            ("MAKS. DÜŞÜŞ", f"-{abs(float(st.get('max_drawdown_pct') or dd_pct.min())):.1f}%", red),
+            ("KOMİSYON", f"-${float(dash.get('total_commissions_usd') or 0):.2f}", red),
+        ]
+        k_w = 0.142
+        k_gap = 0.008
+        for idx_k, (kl, kv, kc) in enumerate(kpis):
+            kx = 0.055 + idx_k * (k_w + k_gap)
+            fig.text(
+                kx + k_w / 2.0, 0.880, f"{kl}\n{kv}", color=kc, fontsize=8.8, fontweight="bold", ha="center", va="center",
+                bbox=dict(boxstyle="round,pad=0.42", facecolor="#0f172a", edgecolor="#334155", linewidth=0.9),
+            )
+
+        # Panel 1: Equity Curve
+        ax_eq.axhline(initial, color="#64748b", linestyle="--", linewidth=1.0, alpha=0.85, label=f"Başlangıç ${initial:.0f}")
+        ax_eq.fill_between(xs, vals, initial, where=(vals >= initial), interpolate=True, color=green, alpha=0.22)
+        ax_eq.fill_between(xs, vals, initial, where=(vals < initial), interpolate=True, color=red, alpha=0.22)
+        ax_eq.plot(xs, vals, color=eq_col, linewidth=2.3, zorder=4)
+        peak_i = int(np.argmax(vals))
+        ax_eq.scatter([peak_i], [vals[peak_i]], color=gold, s=65, marker="*", zorder=6, label=f"Zirve ${vals[peak_i]:.2f}")
+        ax_eq.scatter([xs[-1]], [vals[-1]], color=eq_col, s=55, edgecolor="#ffffff", linewidth=1.2, zorder=7)
+        ax_eq.set_xlim(-0.4, len(xs) + max(1.6, len(xs) * 0.10))
+        ax_eq.annotate(
+            f"${vals[-1]:.2f}", xy=(xs[-1], vals[-1]), xytext=(10, 0), textcoords="offset points",
+            fontsize=8.6, fontweight="bold", color="#ffffff", ha="left", va="center",
+            bbox=dict(boxstyle="round,pad=0.25", facecolor=eq_col, edgecolor="none"),
+        )
+        tick_step = max(1, len(xs) // 8)
+        t_idx = list(range(0, len(xs), tick_step))
+        if (len(xs) - 1) not in t_idx:
+            t_idx.append(len(xs) - 1)
+        ax_eq.set_xticks(t_idx)
+        ax_eq.set_xticklabels([labels[i] for i in t_idx], color=muted_c, fontsize=7.9)
+        ax_eq.set_ylabel("Varlık ($)", color=muted_c, fontsize=8.4)
+        ax_eq.set_title("Sermaye Eğrisi", color=txt_c, fontsize=10.0, fontweight="bold", loc="left", pad=6)
+        ax_eq.legend(loc="upper left", facecolor="#0b1220", edgecolor=grid_c, labelcolor=txt_c, fontsize=8.0)
+
+        # Panel 2 Left: Underwater Drawdown %
+        ax_dd.axhline(0, color="#64748b", linewidth=0.9, alpha=0.7)
+        ax_dd.fill_between(xs, dd_pct, 0, color=red, alpha=0.28)
+        ax_dd.plot(xs, dd_pct, color=red, linewidth=1.4)
+        dd_min = float(np.min(dd_pct))
+        ax_dd.set_ylim(min(dd_min * 1.25, -2.0), 0.8)
+        ax_dd.set_xticks(t_idx[::max(1, len(t_idx) // 5)])
+        ax_dd.set_xticklabels([labels[i] for i in t_idx[::max(1, len(t_idx) // 5)]], color=muted_c, fontsize=7.6)
+        ax_dd.set_ylabel("Düşüş (%)", color=muted_c, fontsize=8.2)
+        ax_dd.set_title(f"Zirveden Düşüş (Drawdown · En Dip {dd_min:.1f}%)", color=txt_c, fontsize=9.4, fontweight="bold", loc="left", pad=6)
+
+        # Panel 2 Right: Last 12 Closed Trades P&L
+        closed = list(reversed((dash.get("closed") or [])[:12]))
+        if closed:
+            cx = np.arange(len(closed))
+            pnls = [float(tr.get("pnl_usd") or 0.0) for tr in closed]
+            syms = [_safe_chart_text(str(tr.get("short") or "?").split()[0])[:6] for tr in closed]
+            cols = [green if p >= 0 else red for p in pnls]
+            ax_pn.axhline(0, color="#64748b", linewidth=0.9, alpha=0.8)
+            ax_pn.bar(cx, pnls, color=cols, width=0.66, alpha=0.88, zorder=3)
+            span = max(max(abs(p) for p in pnls), 5.0)
+            ax_pn.set_ylim(-span * 1.32, span * 1.32)
+            for xi, pv in zip(cx, pnls):
+                ax_pn.text(xi, pv + (span * 0.07 if pv >= 0 else -span * 0.07),
+                           f"{pv:+.0f}$", color="#f1f5f9", fontsize=6.9, fontweight="bold",
+                           ha="center", va="bottom" if pv >= 0 else "top")
+            ax_pn.set_xticks(cx)
+            ax_pn.set_xticklabels(syms, color=muted_c, fontsize=7.3, rotation=28, ha="right")
+        else:
+            ax_pn.text(0.5, 0.5, "Henüz kapanan işlem yok", transform=ax_pn.transAxes,
+                       color=muted_c, fontsize=9.5, ha="center", va="center")
+            ax_pn.set_xticks([])
+        ax_pn.set_ylabel("Net K/Z ($)", color=muted_c, fontsize=8.2)
+        ax_pn.set_title("Son Kapanan İşlemler (K/Z)", color=txt_c, fontsize=9.4, fontweight="bold", loc="left", pad=6)
+
+        fig.text(0.945, 0.018, "NasdaqBot 2027 v8 Pro · Sanal simülasyon, yatırım tavsiyesi değildir", color="#64748b", fontsize=7.6, ha="right")
+        plt.subplots_adjust(left=0.062, right=0.945, top=0.805, bottom=0.095)
+
+        if not out_path:
+            fd, out_path = tempfile.mkstemp(prefix="portfolio_karne_", suffix=".png")
+            os.close(fd)
+        fig.savefig(out_path, dpi=150, facecolor=bg)
+        plt.close(fig)
+        return out_path
+    except Exception as e:
+        print(f"Portfolio chart render error: {e}")
         return None

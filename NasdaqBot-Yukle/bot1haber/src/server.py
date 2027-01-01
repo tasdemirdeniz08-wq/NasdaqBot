@@ -2399,37 +2399,37 @@ def _fmt_price(val):
     return round(float(val), 5)
 
 def _calc_bear_levels(price, atr):
-    """PUT opsiyonları için +8%..+10% dayanak stop ve -%12 dayanak hedefi hesaplar."""
+    """PUT opsiyonları için +7.0%..+10.0% dayanak stop ve -%12..-%16 dayanak hedefi hesaplar."""
     p = float(price)
     a = max(float(atr or p * 0.025), p * 0.008)
-    b_stop = min(max(p + 0.90 * a, p * 1.025), p * 1.040)
-    b_tp1 = p * 0.90
+    b_stop = min(max(p + 2.40 * a, p * 1.070), p * 1.100)
+    b_tp1 = p * 0.87
     return _fmt_price(b_stop), _fmt_price(b_tp1)
 
 
 def _calc_trade_levels(price, breakout, support_1, support_2, atr):
-    """Fiyat bazlı tutarlı sıkı stop (-%2.0..-%4.0), giriş kademeleri ve pozitif R:R hedefleri hesaplar."""
+    """Backtest onaylı swing stop (-%7.0..-%10.0), giriş kademeleri ve pozitif R:R (≥1.6) hedefleri hesaplar."""
     price = float(price)
     atr = max(float(atr or price * 0.025), price * 0.008)
     breakout = max(float(breakout or price * 1.02), price * 1.005)
-    support_1 = float(support_1 or price * 0.97)
-    support_2 = float(support_2 or price * 0.94)
+    support_1 = float(support_1 or price * 0.94)
+    support_2 = float(support_2 or price * 0.90)
 
-    raw_stop = max(support_1 - 0.30 * atr, price - 0.90 * atr, price * 0.960)
-    stop_loss = min(max(raw_stop, price * 0.960), price * 0.980)
+    raw_stop = max(support_1 - 0.65 * atr, price - 2.40 * atr, price * 0.900)
+    stop_loss = min(max(raw_stop, price * 0.900), price * 0.930)
 
-    risk_span = max(price - stop_loss, price * 0.020)
+    risk_span = max(price - stop_loss, price * 0.070)
     entry_1 = stop_loss + 0.65 * risk_span
     entry_2 = stop_loss + 0.30 * risk_span
     entry_breakout = max(breakout * 1.003, price * 1.005)
 
-    risk = max(price - stop_loss, price * 0.020)
-    risk_pct = (risk / price) * 100.0 if price > 0 else 3.0
+    risk = max(price - stop_loss, price * 0.070)
+    risk_pct = (risk / price) * 100.0 if price > 0 else 8.0
 
-    tp1 = min(max(breakout, price + 2.2 * risk, price * 1.075), price * 1.15)
-    tp2 = max(tp1 * 1.06, price + 3.5 * risk)
-    tp3 = max(tp2 * 1.08, price + 5.0 * risk)
-    rr_ratio = (tp2 - price) / risk if risk > 0 else 2.5
+    tp1 = min(max(breakout, price + 1.6 * risk, price * 1.12), price * 1.24)
+    tp2 = max(tp1 * 1.08, price + 2.6 * risk)
+    tp3 = max(tp2 * 1.10, price + 3.8 * risk)
+    rr_ratio = (tp2 - price) / risk if risk > 0 else 2.6
 
     return {
         "breakout": _fmt_price(breakout),
@@ -2791,6 +2791,16 @@ def _compute_setup_from_df(df, meta):
         bear_score += 6
     bear_score = max(5, min(96, int(bear_score)))
 
+    candle_feats, candle_patterns = None, []
+    try:
+        try:
+            import ai_council
+        except ImportError:
+            from src import ai_council
+        candle_feats, candle_patterns, _ = ai_council.extract_candle_features(df)
+    except Exception:
+        pass
+
     return {
         "symbol": meta["symbol"], "short": meta["short"], "label": meta["label"],
         "category": meta["category"], "sector": meta.get("sector") or SECTOR_MAP.get(meta["symbol"], "Diğer"),
@@ -2804,6 +2814,9 @@ def _compute_setup_from_df(df, meta):
         "tradeable": tradeable, "enriched": False,
         "early_rocket": early_rocket,
         "oversold_bounce": oversold_bounce,
+        "candle_feats": candle_feats, "candle_patterns": candle_patterns,
+        "ml_prob": 0.50, "ml_prob_pct": 50.0, "ml_bear_prob": 0.50, "ml_bear_prob_pct": 50.0,
+        "ml_move_prob": 0.50, "ml_move_prob_pct": 50.0,
         "rs_vs_ndx": rs_vs_ndx, "rs_leader": rs_leader,
         "ret60_pct": ret60_pct, "ret120_pct": ret120_pct, "mom_score": mom_score,
         "risk_score": risk_score, "risk_label": risk_label, "risk_level": risk_level,
@@ -3461,8 +3474,8 @@ def _has_upcoming_earnings(symbol, days_ahead=2):
     return bool(_check_earnings_window(symbol, days_ahead=days_ahead).get("upcoming_warning"))
 
 
-def _enrich_with_options_and_news(setups, top_n=22, priority_symbols=None):
-    """En yüksek puanlı adaylara (ve açık aktif pozisyon dayanaklarına) opsiyon, RTH VWAP, bilanço uyarısı ve AI/haber teyidi ekler."""
+def _enrich_with_options_and_news(setups, top_n=22, priority_symbols=None, ai_brain=None, regime=None):
+    """En yüksek puanlı adaylara (ve açık aktif pozisyon dayanaklarına) opsiyon, RTH VWAP, bilanço, haber, ML ve AI Konsey teyidi ekler."""
     import yfinance as yf
     try:
         import chart_ai
@@ -3689,6 +3702,79 @@ def _enrich_with_options_and_news(setups, top_n=22, priority_symbols=None):
             s["decision"], s["decision_type"] = "DİKKAT / BEKLE", "caution"
 
     setups.sort(key=lambda x: x["score"], reverse=True)
+
+    # 5) 2027 v8 Öz-Öğrenen Mum ML Olasılığı + 5-Ajanlı AI Konseyi (Boğa vs Ayı Münazarası)
+    try:
+        try:
+            import ai_council
+        except ImportError:
+            from src import ai_council
+        if ai_brain is None:
+            try:
+                import paper_trader as _pt_b
+                ai_brain = _pt_b.get_ai_brain()
+            except Exception:
+                ai_brain = ai_council.default_brain()
+
+        for s in to_enrich:
+            feats = s.get("candle_feats")
+            pats = s.get("candle_patterns") or []
+            mb = ai_council.score_setup_with_brain(ai_brain, feats, pats, side="BULL")
+            mr = ai_council.score_setup_with_brain(ai_brain, feats, pats, side="BEAR")
+            s["ml_prob"] = mb["prob"]
+            s["ml_prob_pct"] = mb["prob_pct"]
+            s["ml_bear_prob"] = mr["prob"]
+            s["ml_bear_prob_pct"] = mr["prob_pct"]
+            s["ml_move_prob"] = mb.get("move_prob", 0.50)
+            s["ml_move_prob_pct"] = mb.get("move_prob_pct", 50.0)
+            s["ml_pattern_adj"] = mb["pattern_adj"]
+            s["ml_model_ready"] = bool(mb.get("model_ready"))
+
+        bull_finalists = sorted(
+            [
+                s for s in to_enrich
+                if s.get("tradeable", True)
+                and not s.get("news_veto")
+                and str(s.get("news_verdict") or "").upper() != "UZAK_DUR"
+                and int(s.get("score") or 0) >= 75
+            ],
+            key=lambda x: (
+                -(1 if str(x.get("news_verdict") or "").upper() == "AL" else 0),
+                -float(x.get("ml_prob") or 0.50),
+                -int(x.get("score") or 0),
+            ),
+        )[:6]
+        bear_finalists = sorted(
+            [
+                s for s in to_enrich
+                if (bool(s.get("news_veto")) or str(s.get("news_verdict") or "").upper() == "UZAK_DUR")
+                and float(s.get("change") or 0) <= -2.0
+                and int(s.get("bear_score") or 0) >= 65
+            ],
+            key=lambda x: (-float(x.get("ml_bear_prob") or 0.50), -int(x.get("bear_score") or 0)),
+        )[:2]
+
+        reg_obj = regime if isinstance(regime, dict) else get_market_regime()
+        seen_c = set()
+        for side_c, lst_c in (("CALL", bull_finalists), ("PUT", bear_finalists)):
+            for s in lst_c:
+                if s["symbol"] in seen_c:
+                    continue
+                seen_c.add(s["symbol"])
+                c_res = ai_council.evaluate_council_decision(s, ai_brain, reg_obj, side=side_c, use_ai=True)
+                s["council_verdict"] = c_res["verdict"]
+                s["council_confidence"] = int(c_res["confidence"])
+                s["council_option_approved"] = bool(c_res["option_approved"])
+                s["council_bull"] = c_res["bull_case"]
+                s["council_bear"] = c_res["bear_case"]
+                s["council_summary"] = c_res["summary_tr"]
+                s["council_side"] = side_c
+                s["council_source"] = c_res["source"]
+                s["council_evaluated"] = True
+                time.sleep(0.25)
+    except Exception as ce:
+        print(f"AI Council enrich uyarısı: {ce}")
+
     return setups
 
 
@@ -3714,8 +3800,8 @@ def analyze_single_symbol(query, enrich=True):
     return res
 
 
-def _run_full_market_scan(extra_symbols=None):
-    """Tüm NASDAQ borsasını (4.300+ hisse canlı ön eleme + 800 hisse derin teknik analiz) tarar; en iyi adaylara opsiyon + VWAP + bilanço + AI haber teyidi ekler."""
+def _run_full_market_scan(extra_symbols=None, ai_brain=None, regime=None):
+    """Tüm NASDAQ borsasını (4.300+ hisse canlı ön eleme + 800 hisse derin teknik analiz) tarar; en iyi adaylara opsiyon + VWAP + bilanço + AI haber + ML/Konsey teyidi ekler."""
     global SNIPER_ALERTS
     setups = []
     extra_syms = list(extra_symbols or [])
@@ -3736,6 +3822,15 @@ def _run_full_market_scan(extra_symbols=None):
                 extra_syms.append(p["symbol"])
                 if not p.get("is_core_etf"):
                     held_active_syms.add(p["symbol"])
+    except Exception:
+        pass
+
+    try:
+        try:
+            import ai_council as _ac_pre
+        except ImportError:
+            from src import ai_council as _ac_pre
+        _ac_pre.get_live_qqq_context()
     except Exception:
         pass
 
@@ -3765,7 +3860,7 @@ def _run_full_market_scan(extra_symbols=None):
 
     setups.sort(key=lambda x: x["score"], reverse=True)
     if setups:
-        _enrich_with_options_and_news(setups, top_n=22, priority_symbols=held_active_syms)
+        _enrich_with_options_and_news(setups, top_n=22, priority_symbols=held_active_syms, ai_brain=ai_brain, regime=regime)
         SETUPS_CACHE["data"] = setups
         SETUPS_CACHE["ts"] = time.time()
         SETUPS_CACHE["scanned_count"] = len(setups)
