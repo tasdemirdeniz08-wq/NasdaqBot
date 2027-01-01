@@ -388,7 +388,7 @@ def _format_core_etf_line(core_etf):
     return f"🛡️ Core ETF Sıralama (SMA150 vs SHY `{core_etf.get('safe_mom_pct', 0):+.1f}%`): " + " · ".join(parts)
 
 
-def export_dashboard_json(setups, market_open, market_status, regime, paper_trader_mod=None, shield=None, core_etf=None):
+def export_dashboard_json(setups, market_open, market_status, regime, paper_trader_mod=None, shield=None, core_etf=None, health=None):
     """GitHub Pages Mobil Web / Telegram Mini App için canlı dashboard_data.json dosyasını üretir."""
     try:
         out_path = _dashboard_out_path()
@@ -398,13 +398,13 @@ def export_dashboard_json(setups, market_open, market_status, regime, paper_trad
         rockets = []
         for s in setups[:25]:
             rockets.append({
-                "symbol": s["symbol"], "short": s["short"], "sector": s.get("sector", "NASDAQ"),
-                "price": s["price"], "change": s["change"], "score": s["score"],
-                "decision": s["decision"], "rsi": s["rsi"], "vol_ratio": s["vol_ratio"],
+                "symbol": s.get("symbol", ""), "short": s.get("short") or s.get("symbol", ""), "sector": s.get("sector", "NASDAQ"),
+                "price": s.get("price", 0.0), "change": s.get("change", 0.0), "score": s.get("score", 0),
+                "decision": s.get("decision", "BEKLE"), "rsi": s.get("rsi", 50.0), "vol_ratio": s.get("vol_ratio", 1.0),
                 "atr_pct": s.get("atr_pct", 0), "vwap": s.get("vwap"),
-                "breakout": s["breakout"], "support_1": s["support_1"],
-                "stop_loss": s["stop_loss"], "risk_pct": s["risk_pct"],
-                "tp1": s["tp1"], "tp2": s["tp2"], "tp3": s["tp3"],
+                "breakout": s.get("breakout", s.get("price", 0.0)), "support_1": s.get("support_1", 0.0),
+                "stop_loss": s.get("stop_loss", 0.0), "risk_pct": s.get("risk_pct", 0.0),
+                "tp1": s.get("tp1", 0.0), "tp2": s.get("tp2", 0.0), "tp3": s.get("tp3", 0.0),
                 "risk_score": s.get("risk_score", 50), "risk_label": s.get("risk_label", "🟡 Orta Risk"),
                 "risk_level": s.get("risk_level", "medium"),
                 "rs_vs_ndx": s.get("rs_vs_ndx", 0), "rs_leader": bool(s.get("rs_leader")),
@@ -432,6 +432,19 @@ def export_dashboard_json(setups, market_open, market_status, regime, paper_trad
                 "news_list": s.get("news_list", []),
                 "pead_breakout": bool(s.get("pead_breakout")),
                 "swing_breakout": s.get("swing_breakout") or s.get("breakout"),
+                "candle_patterns": list(s.get("candle_patterns") or [])[:4],
+                "ml_prob_pct": s.get("ml_prob_pct"),
+                "ml_bear_prob_pct": s.get("ml_bear_prob_pct"),
+                "ml_move_prob_pct": s.get("ml_move_prob_pct"),
+                "ml_model_ready": bool(s.get("ml_model_ready")),
+                "council_verdict": s.get("council_verdict", ""),
+                "council_confidence": s.get("council_confidence"),
+                "council_option_approved": bool(s.get("council_option_approved")),
+                "council_bull": s.get("council_bull", ""),
+                "council_bear": s.get("council_bear", ""),
+                "council_summary": s.get("council_summary", ""),
+                "council_side": s.get("council_side", ""),
+                "council_source": s.get("council_source", ""),
                 "summary": s.get("summary", ""),
             })
 
@@ -466,6 +479,29 @@ def export_dashboard_json(setups, market_open, market_status, regime, paper_trad
             if len(stock_news) >= 15:
                 break
 
+        council_debates = []
+        for s in setups:
+            if s.get("council_evaluated"):
+                council_debates.append({
+                    "symbol": s.get("short") or s.get("symbol"),
+                    "side": s.get("council_side", "CALL"),
+                    "verdict": s.get("council_verdict", "RED"),
+                    "confidence": int(s.get("council_confidence") or 0),
+                    "option_approved": bool(s.get("council_option_approved")),
+                    "ml_prob_pct": s.get("ml_bear_prob_pct") if s.get("council_side") == "PUT" else s.get("ml_prob_pct"),
+                    "ml_move_prob_pct": s.get("ml_move_prob_pct"),
+                    "bull_case": s.get("council_bull", ""),
+                    "bear_case": s.get("council_bear", ""),
+                    "summary_tr": s.get("council_summary", ""),
+                    "source": s.get("council_source", ""),
+                })
+        council_debates.sort(key=lambda x: (-(1 if x["verdict"] == "ONAY" else 0), -int(x.get("confidence") or 0)))
+        council_debates = council_debates[:6]
+
+        ai_brain_summary = (dash or {}).get("ai_brain") or {}
+        if council_debates and isinstance(ai_brain_summary, dict):
+            ai_brain_summary["recent_debates"] = council_debates
+
         payload = {
             "updated_tr": datetime.now(TR_TZ).strftime("%d.%m.%Y %H:%M"),
             "updated_ts": int(time.time()),
@@ -474,6 +510,9 @@ def export_dashboard_json(setups, market_open, market_status, regime, paper_trad
             "regime": regime,
             "entry_shield": shield,
             "core_etf": core_etf,
+            "health": health,
+            "ai_brain": ai_brain_summary,
+            "council_debates": council_debates,
             "total_universe": server.LIVE_MOVERS_CACHE.get("total_universe", 0) or len(setups),
             "scanned_count": len(setups),
             "radar": radar,
@@ -662,7 +701,10 @@ def build_help_message():
         "🤖 *NASDAQ BOT KOMUT LİSTESİ (OPT Tarzı · 7/24 Bulut)*\n\n"
         "• `/analiz XLAB` veya `/grafik NVDA` — Mum grafiği (PNG) + 3 Vade + Risk + Groq AI analizi\n"
         "• `/haber` veya `/haber NVDA` — 📰 Hisselere özel taze haberler ve AL/BEKLE/VETO kararı\n"
-        "• `/karne` — Şeffaf Sinyal Karnesi (kazanma oranı, rekor hisseler, rozet performansı)\n"
+        "• `/beyin` — 🧠 2027 AI Mum ML Beyni (OOS AUC, kazanma oranı, öğrenilen dersler)\n"
+        "• `/konsey` — 👑 AI Ajan Konseyi son Boğa vs Ayı münazaraları\n"
+        "• `/saglik` — 🩺 Sistem Sağlık Bekçisi (Yahoo, Groq, ML Beyin, Devre Kesiciler)\n"
+        "• `/karne` — 🏆 Görsel Performans Karnesi (sermaye eğrisi, drawdown, K/Z grafiği)\n"
         "• `/tuyo XLAB` — 🕵️ Tüyo Kontrolü (Yalan Makinesi: grafik + 5 noktalı tuzak analizi)\n"
         "• `/hesap NVDA 500` — \"Ne Kazandırır?\" net kazanç/kayıp hesaplayıcı (komisyon dahil)\n"
         "• `/dusukrisk` veya `/roket` — Sadece 🟢 Düşük Riskli en iyi 5 Roket hisse\n"
@@ -747,7 +789,7 @@ def check_price_alerts(state, setups):
     state["alerts"] = remaining
 
 
-def process_telegram_commands(state, setups, market_open, market_status, regime, paper_trader_mod=None, shield=None, core_etf=None):
+def process_telegram_commands(state, setups, market_open, market_status, regime, paper_trader_mod=None, shield=None, core_etf=None, health=None):
     """Telegram grubundan veya özelden gelen komutları (getUpdates) okur ve yanıtlar."""
     if not TG_TOKEN:
         return
@@ -805,7 +847,29 @@ def process_telegram_commands(state, setups, market_open, market_status, regime,
         elif cmd in ("/sanal", "/rapor", "/portfoy"):
             reply = paper_trader_mod.build_report(weekly=False) if paper_trader_mod else "Sanal portföy kapalı."
         elif cmd in ("/karne", "/rekor", "/performans"):
-            reply = paper_trader_mod.build_scorecard() if paper_trader_mod else "Karne verisi yok."
+            if paper_trader_mod:
+                dash_k = paper_trader_mod.get_dashboard()
+                cap_k = paper_trader_mod.build_scorecard()
+                png_k = chart_ai.render_portfolio_chart(dash_k) if len(dash_k.get("equity_curve") or []) >= 2 else None
+                if png_k:
+                    send_telegram_photo(png_k, caption=cap_k[:980], chat_id=msg_chat_id)
+                    try:
+                        if not DRY_RUN:
+                            os.remove(png_k)
+                    except Exception:
+                        pass
+                    handled += 1
+                    print(f"Görsel /karne yanıtlandı: {text} -> chat {msg_chat_id}")
+                    continue
+                reply = cap_k
+            else:
+                reply = "Karne verisi yok."
+        elif cmd in ("/saglik", "/health", "/sistem"):
+            try:
+                import ai_council
+            except ImportError:
+                from src import ai_council
+            reply = ai_council.build_health_report(health)
         elif cmd in ("/dusukrisk", "/roket", "/roketler"):
             reply = build_low_risk_rockets_message(setups)
         elif cmd in ("/hesap", "/hesapla", "/kazanc"):
@@ -830,6 +894,36 @@ def process_telegram_commands(state, setups, market_open, market_status, regime,
             reply = build_movers_message(server.get_live_nasdaq_movers(limit=10))
         elif cmd in ("/gap", "/premarket", "/acilis"):
             reply = build_gap_message(server.get_premarket_gappers(limit=8), market_status)
+        elif cmd in ("/beyin", "/ml", "/brain"):
+            try:
+                import ai_council
+            except ImportError:
+                from src import ai_council
+            b_cur = paper_trader_mod.get_ai_brain() if paper_trader_mod else ai_council.default_brain()
+            reply = ai_council.build_brain_report(b_cur)
+        elif cmd in ("/konsey", "/ajan", "/council"):
+            try:
+                import ai_council
+            except ImportError:
+                from src import ai_council
+            deb_list = [
+                {
+                    "symbol": s.get("short") or s.get("symbol"),
+                    "side": s.get("council_side", "CALL"),
+                    "verdict": s.get("council_verdict", "RED"),
+                    "confidence": int(s.get("council_confidence") or 0),
+                    "option_approved": bool(s.get("council_option_approved")),
+                    "ml_prob_pct": s.get("ml_bear_prob_pct") if s.get("council_side") == "PUT" else s.get("ml_prob_pct"),
+                    "ml_move_prob_pct": s.get("ml_move_prob_pct"),
+                    "bull_case": s.get("council_bull", ""),
+                    "bear_case": s.get("council_bear", ""),
+                    "summary_tr": s.get("council_summary", ""),
+                }
+                for s in (setups or []) if s.get("council_evaluated")
+            ]
+            if not deb_list and paper_trader_mod:
+                deb_list = (paper_trader_mod.get_ai_brain() or {}).get("recent_debates") or []
+            reply = ai_council.build_council_report(deb_list)
         elif cmd in ("/ekle", "/watch"):
             if not arg or not arg.isalpha():
                 reply = "Kullanım: `/ekle XLAB`"
@@ -1008,8 +1102,52 @@ def main():
     except Exception:
         pass
 
+    # 0) 2027 v8 Öz-Öğrenen Mum ML Beynini kontrol et / haftalık otomatik Walk-Forward yeniden eğit
+    ai_brain = None
+    try:
+        import paper_trader as _pt_brain
+        try:
+            import ai_council
+        except ImportError:
+            from src import ai_council
+        ai_brain = _pt_brain.get_ai_brain()
+        ai_brain, trained_now = ai_council.ensure_brain_trained(ai_brain, period="4y")
+        if trained_now:
+            _pt_brain.update_ai_brain(ai_brain)
+            print(
+                f"AI 3-Başlı Mum ML Beyni eğitildi: n={ai_brain.get('n_samples')} (OOS={ai_brain.get('n_oos')}) | "
+                f"Boğa WF AUC={ai_brain.get('wf_bull_auc')} 70/30={ai_brain.get('bull_oos_auc')} WR:%{ai_brain.get('bull_base_wr')}->%{ai_brain.get('bull_top_wr')} | "
+                f"Patlama(Move) AUC={ai_brain.get('move_oos_auc')} | Ayı WF={ai_brain.get('wf_bear_auc')}"
+            )
+    except Exception as _be:
+        print(f"AI Brain yükleme/eğitim uyarısı: {_be}")
+
     print(f"Tarama başlıyor (eşik: {MIN_SCORE}/100, dry_run={DRY_RUN})...")
-    setups = server._run_full_market_scan(extra_symbols=extra_syms)
+    setups = server._run_full_market_scan(extra_symbols=extra_syms, ai_brain=ai_brain, regime=regime)
+    try:
+        if setups and ai_brain is not None:
+            new_debs = [
+                {
+                    "symbol": s_.get("short") or s_.get("symbol"),
+                    "side": s_.get("council_side", "CALL"),
+                    "verdict": s_.get("council_verdict", "RED"),
+                    "confidence": int(s_.get("council_confidence") or 0),
+                    "option_approved": bool(s_.get("council_option_approved")),
+                    "ml_prob_pct": s_.get("ml_bear_prob_pct") if s_.get("council_side") == "PUT" else s_.get("ml_prob_pct"),
+                    "ml_move_prob_pct": s_.get("ml_move_prob_pct"),
+                    "bull_case": s_.get("council_bull", ""),
+                    "bear_case": s_.get("council_bear", ""),
+                    "summary_tr": s_.get("council_summary", ""),
+                    "source": s_.get("council_source", ""),
+                }
+                for s_ in setups if s_.get("council_evaluated")
+            ][:6]
+            if new_debs:
+                import paper_trader as _pt_deb
+                ai_brain["recent_debates"] = new_debs
+                _pt_deb.update_ai_brain(ai_brain)
+    except Exception:
+        pass
     print(f"Taranan varlık: {len(setups)} (Evren: {server.LIVE_MOVERS_CACHE.get('total_universe', 0)})")
     if setups:
         top = ", ".join(f"{s['short']}:{s['score']}" for s in setups[:6])
@@ -1107,9 +1245,9 @@ def main():
             core_pos_count = sum(1 for p in _st0.get("positions", []) if p.get("is_core_etf"))
             if is_hybrid:
                 if core_pos_count == 0:
-                    act_exp_frac, act_opt_slots, act_stk_slots = 0.90, (2 if allow_opts else 0), 2
+                    act_exp_frac, act_opt_slots, act_stk_slots = 0.95, (2 if allow_opts else 0), 3
                 elif core_pos_count == 1:
-                    act_exp_frac, act_opt_slots, act_stk_slots = 0.65, (2 if allow_opts else 0), 1
+                    act_exp_frac, act_opt_slots, act_stk_slots = 0.65, (2 if allow_opts else 0), 2
                 else:
                     act_exp_frac, act_opt_slots, act_stk_slots = 0.50, (1 if allow_opts else 0), 2
                 print(f"Hibrit Dağılım: Core={core_pos_count} ETF -> Aktif Tavan %{int(act_exp_frac*100)} (Hisse:{act_stk_slots}, OPS:{act_opt_slots}, Roket:{1 if _pt.ROCKET_SLOT_ENABLED else 0})")
@@ -1191,15 +1329,42 @@ def main():
                 state[nid] = now
             print(f"Haber paketi gönderildi: {min(len(fresh_news), 5)} haber")
 
-    # 6) Telegram komutlarını yanıtla (/help, /durum, /analiz, /tuyo, /karne, /hesap, /ekle, /alarm vb.)
-    process_telegram_commands(state, setups, market_open, market_status, regime, paper_trader_mod=paper_trader_mod, shield=shield, core_etf=core_etf)
+    # 5b) Sistem Sağlık Bekçisi (Yahoo, Groq, 3-Başlı ML, Portföy, Devre Kesici, Canlı Karne)
+    health = None
+    try:
+        try:
+            import ai_council as _ac_h
+        except ImportError:
+            from src import ai_council as _ac_h
+        _dash_h = paper_trader_mod.get_dashboard() if paper_trader_mod else None
+        _ai_news_c = sum(1 for s_ in (setups or []) if "(AI)" in str(s_.get("news_bias") or ""))
+        _cn_ai_c = sum(1 for s_ in (setups or []) if s_.get("council_source") == "AI-KONSEY")
+        health = _ac_h.evaluate_system_health(
+            ai_brain, paper_dash=_dash_h,
+            scan_meta={"scanned_count": len(setups or []), "ai_news_cnt": _ai_news_c, "council_ai_cnt": _cn_ai_c},
+            now=now,
+        )
+        print(f"Sağlık Bekçisi: {health['status']} ({health['score']}/100) | Uyarılar: {len(health['alerts'])}")
+        if health["status"] == "KRİTİK" and health.get("alerts"):
+            sig = hashlib.md5("|".join(health["alerts"]).encode("utf-8", errors="ignore")).hexdigest()[:10]
+            last_h_ts = float(state.get("last_health_alert_ts") or 0)
+            last_h_sig = str(state.get("last_health_alert_sig") or "")
+            if (now - last_h_ts >= 6 * 3600) or (sig != last_h_sig):
+                if send_telegram(_ac_h.build_health_report(health)):
+                    state["last_health_alert_ts"] = now
+                    state["last_health_alert_sig"] = sig
+    except Exception as _he:
+        print(f"Sağlık Bekçisi hatası: {_he}")
+
+    # 6) Telegram komutlarını yanıtla (/help, /durum, /saglik, /analiz, /tuyo, /karne, /hesap, /ekle, /alarm vb.)
+    process_telegram_commands(state, setups, market_open, market_status, regime, paper_trader_mod=paper_trader_mod, shield=shield, core_etf=core_etf, health=health)
 
     # 7) GitHub Pages Mobil Web / Telegram Mini App için canlı dashboard_data.json üret
     if setups:
-        export_dashboard_json(setups, market_open, market_status, regime, paper_trader_mod=paper_trader_mod, shield=shield, core_etf=core_etf)
+        export_dashboard_json(setups, market_open, market_status, regime, paper_trader_mod=paper_trader_mod, shield=shield, core_etf=core_etf, health=health)
 
     # Eski kayıtları temizle (3 günden eski), kalıcı anahtarları KORU!
-    keep_keys = {"tg_offset", "top_picks_ts", "watchlist", "alerts"}
+    keep_keys = {"tg_offset", "top_picks_ts", "watchlist", "alerts", "last_health_alert_ts", "last_health_alert_sig"}
     cleaned = {}
     for k, v in state.items():
         if k in keep_keys:
